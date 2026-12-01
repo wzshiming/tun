@@ -200,11 +200,6 @@ func (r *ttDialRecorder) DialContext(ctx context.Context, network, address strin
 	return d.DialContext(ctx, network, target)
 }
 
-// Listen fails, as the stack never calls it.
-func (r *ttDialRecorder) Listen(context.Context, string, string) (net.Listener, error) {
-	return nil, errors.New("tt: Listen is not supported")
-}
-
 // ListenPacket opens a loopback socket standing in for a session's socket: it sends to each redirected destination's stand-in and reports a stand-in's datagrams as from its destination, recording each destination as a "udp" dial on its first datagram.
 func (r *ttDialRecorder) ListenPacket(ctx context.Context, network, address string) (net.PacketConn, error) {
 	if len(r.redirect) == 0 {

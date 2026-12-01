@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/netip"
 	"os"
 	"time"
 )
@@ -15,23 +14,7 @@ import (
 // frameMax bounds the JSON payload of a frame.
 const frameMax = 65536
 
-// request asks the helper for a TUN; the helper validates it and computes the routes itself.
-type request struct {
-	Name      string         `json:"name"`
-	Addresses []netip.Prefix `json:"addresses"`
-	MTU       int            `json:"mtu"`
-	Bypass    []netip.Prefix `json:"bypass,omitempty"`
-}
-
-func newRequest(cfg Config) request {
-	return request{Name: cfg.Name, Addresses: cfg.Addresses, MTU: cfg.MTU, Bypass: cfg.Bypass}
-}
-
-func (r request) config() Config {
-	return Config{Name: r.Name, Addresses: r.Addresses, MTU: r.MTU, Bypass: r.Bypass}
-}
-
-// reply answers a request; the TUN's descriptor travels with it unless Error is set.
+// reply answers a request, a Config the helper validates and computes the routes of itself; the TUN's descriptor travels with it unless Error is set.
 type reply struct {
 	Name     string   `json:"name"`
 	Warnings []string `json:"warnings,omitempty"`
@@ -69,12 +52,11 @@ func readFrame(r io.Reader, v any) error {
 
 // openRequested opens the TUN conn requests, or replies with the error and returns nil.
 func openRequested(conn net.Conn, open func(context.Context, Config) (*Device, error)) *Device {
-	var req request
-	if err := readFrame(conn, &req); err != nil {
+	var cfg Config
+	if err := readFrame(conn, &cfg); err != nil {
 		fmt.Fprintln(os.Stderr, "tun-helper: read request:", err)
 		return nil
 	}
-	cfg := req.config()
 	var dev *Device
 	err := validate(cfg)
 	if err == nil {

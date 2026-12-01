@@ -22,14 +22,14 @@ const HelperCommand = "tun-helper"
 type Config struct {
 	// Name names the interface, "tun" when empty. macOS ignores it and picks a utunN; Linux appends "%d" unless Name holds one, for the kernel to fill in;
 	// Windows names the Wintun adapter and its tunnel type with it and derives the adapter's GUID from it.
-	Name string
+	Name string `json:"name"`
 	// Addresses are the TUN's own addresses with their subnets: one or two, at most one per family.
-	Addresses []netip.Prefix
+	Addresses []netip.Prefix `json:"addresses"`
 	// MTU is the TUN's MTU, 1280 to 65535.
-	MTU int
+	MTU int `json:"mtu"`
 	// Bypass lists the destinations left to the existing routes.
 	// Nothing else is: a caller that wants loopback, link-local or multicast destinations off the TUN lists them here.
-	Bypass []netip.Prefix
+	Bypass []netip.Prefix `json:"bypass,omitempty"`
 }
 
 // Device is an open, configured TUN.

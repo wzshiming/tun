@@ -137,7 +137,7 @@ func openViaRelay(ctx context.Context, cfg Config, exe string) (*Device, error) 
 
 	var rep reply
 	conn.SetDeadline(time.Now().Add(relayConnectTimeout))
-	err = writeFrame(conn, newRequest(cfg))
+	err = writeFrame(conn, cfg)
 	if err == nil {
 		err = readFrame(conn, &rep)
 	}

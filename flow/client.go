@@ -10,9 +10,8 @@ type Dialer interface {
 	DialContext(ctx context.Context, network, address string) (net.Conn, error)
 }
 
-// ListenConfig opens listening sockets; *net.ListenConfig is one.
+// ListenConfig opens packet sockets; *net.ListenConfig is one.
 type ListenConfig interface {
-	Listen(ctx context.Context, network, address string) (net.Listener, error)
 	ListenPacket(ctx context.Context, network, address string) (net.PacketConn, error)
 }
 
