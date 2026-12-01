@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/wzshiming/tun/flow"
+	"github.com/wzshiming/tun/internal/idle"
 )
 
 var _ flow.Handler = (*Handler)(nil)
@@ -62,12 +63,6 @@ func (h *Handler) queueLen() int {
 	return relayQueueLen
 }
 
-// afterIdle calls onIdle once d passes without a touch; stop cancels it.
-func afterIdle(d time.Duration, onIdle func()) (touch func(), stop func() bool) {
-	timer := time.AfterFunc(d, onIdle)
-	return func() { timer.Reset(d) }, timer.Stop
-}
-
 // serveCone relays conn, the session of client, through one socket from h.ListenConfig until conn or the socket fails, ctx ends or the session idles.
 func (h *Handler) serveCone(ctx context.Context, conn net.Conn, client netip.AddrPort) {
 	session, ok := conn.(net.PacketConn)
@@ -88,7 +83,7 @@ func (h *Handler) serveCone(ctx context.Context, conn net.Conn, client netip.Add
 	})
 	stop := context.AfterFunc(ctx, end)
 	defer stop()
-	touch, stopIdle := afterIdle(h.idle(), end)
+	touch, stopIdle := idle.After(h.idle(), end)
 	defer stopIdle()
 	var replies sync.WaitGroup
 	replies.Go(func() {
@@ -121,10 +116,10 @@ func relayPackets(src, dst net.PacketConn, touch func()) {
 // relayQueueLen is the default of Handler.QueueLen.
 const relayQueueLen = 64
 
-// relaySession sends each datagram of conn, a UDP session's, to the remote dial opened for its target on the target's first datagram, and each remote's replies back from its target, until conn fails, ctx ends or idle passes without a datagram either way; it then closes conn and every remote.
+// relaySession sends each datagram of conn, a UDP session's, to the remote dial opened for its target on the target's first datagram, and each remote's replies back from its target, until conn fails, ctx ends or idleFor passes without a datagram either way; it then closes conn and every remote.
 // Each target dials and sends on its own goroutine, so a slow one delays no other; a remote failing to dial, send or receive is dropped alone, and its target's next datagram dials again.
 // A target holds queueLen datagrams while it dials or sends; more are dropped.
-func relaySession(ctx context.Context, conn net.Conn, idle time.Duration, queueLen int, dial func(target string) (net.Conn, error)) {
+func relaySession(ctx context.Context, conn net.Conn, idleFor time.Duration, queueLen int, dial func(target string) (net.Conn, error)) {
 	pc, ok := conn.(net.PacketConn)
 	if !ok {
 		return
@@ -132,7 +127,7 @@ func relaySession(ctx context.Context, conn net.Conn, idle time.Duration, queueL
 	s := &sessionRelay{conn: pc, dial: dial, queueLen: queueLen, targets: make(map[netip.AddrPort]*sessionTarget)}
 	stop := context.AfterFunc(ctx, s.end)
 	defer stop()
-	touch, stopIdle := afterIdle(idle, s.end)
+	touch, stopIdle := idle.After(idleFor, s.end)
 	defer stopIdle()
 	s.touch = touch
 	s.relayQueries()

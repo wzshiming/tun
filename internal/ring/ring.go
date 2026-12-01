@@ -100,6 +100,7 @@ func (d *Device) Write(bufs [][]byte, offset int) (int, error) {
 	}
 	for i, b := range bufs {
 		b = b[offset:]
+		// A packet too large for the ring is dropped, as a full ring drops one, not failed as the relay does.
 		if len(b) > packetMax {
 			continue
 		}

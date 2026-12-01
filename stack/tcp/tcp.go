@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/wzshiming/tun/flow"
+	"github.com/wzshiming/tun/internal/idle"
 )
 
 var _ flow.Handler = (*Handler)(nil)
@@ -47,8 +48,8 @@ func (h *Handler) halfCloseIdle() time.Duration {
 
 var bufferPool = sync.Pool{New: func() any { return new([32 * 1024]byte) }}
 
-// tunnel pipes a and b into each other, passing an ended direction on with CloseWrite, and closes both once done, when ctx ends, or once the direction left open forwards nothing for idle.
-func tunnel(ctx context.Context, a, b net.Conn, idle time.Duration) {
+// tunnel pipes a and b into each other, passing an ended direction on with CloseWrite, and closes both once done, when ctx ends, or once the direction left open forwards nothing for idleFor.
+func tunnel(ctx context.Context, a, b net.Conn, idleFor time.Duration) {
 	closeBoth := func() {
 		a.Close()
 		b.Close()
@@ -58,13 +59,13 @@ func tunnel(ctx context.Context, a, b net.Conn, idle time.Duration) {
 	defer stop()
 	var (
 		idleMu    sync.Mutex
-		idleTimer *time.Timer
+		touchIdle func()
 	)
 	touch := func() {
 		idleMu.Lock()
 		defer idleMu.Unlock()
-		if idleTimer != nil {
-			idleTimer.Reset(idle)
+		if touchIdle != nil {
+			touchIdle()
 		}
 	}
 	done := make(chan bool, 2)
@@ -85,9 +86,10 @@ func tunnel(ctx context.Context, a, b net.Conn, idle time.Duration) {
 		closeBoth()
 	} else {
 		idleMu.Lock()
-		idleTimer = time.AfterFunc(idle, closeBoth)
+		var stopIdle func() bool
+		touchIdle, stopIdle = idle.After(idleFor, closeBoth)
 		idleMu.Unlock()
-		defer idleTimer.Stop()
+		defer stopIdle()
 	}
 	<-done
 }

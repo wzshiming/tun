@@ -120,3 +120,8 @@ func installRoutes(cfg Config) []netip.Prefix {
 		return slices.ContainsFunc(cfg.Addresses, func(a netip.Prefix) bool { return a.Masked() == p })
 	})
 }
+
+// failureWarns reports whether a failed configuration step of the family only warns: an IPv6 one does when IPv4 is configured.
+func failureWarns(cfg Config, v6 bool) bool {
+	return v6 && slices.ContainsFunc(cfg.Addresses, func(p netip.Prefix) bool { return p.Addr().Is4() })
+}
