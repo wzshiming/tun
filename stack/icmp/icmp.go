@@ -16,7 +16,10 @@ import (
 	"syscall"
 	"time"
 
+	ipchecksum "gvisor.dev/gvisor/pkg/tcpip/checksum"
+
 	"github.com/wzshiming/tun/flow"
+	"github.com/wzshiming/tun/internal/idle"
 )
 
 var _ flow.Handler = (*Handler)(nil)
@@ -97,13 +100,32 @@ const (
 
 	echoReply4 = 0
 	echoReply6 = 129
+
+	// defaultIdle is the Idle of a Handler or Echo left 0.
+	defaultIdle = 30 * time.Second
 )
+
+// replyType returns the type of an echo reply from target.
+func replyType(target netip.Addr) byte {
+	if target.Unmap().Is6() {
+		return echoReply6
+	}
+	return echoReply4
+}
+
+// isEcho reports whether f is an ICMP echo session, rejecting it if not.
+func isEcho(f flow.Flow) bool {
+	if f.Network() != "icmp" {
+		f.Reject()
+		return false
+	}
+	return true
+}
 
 // ServeFlow opens the session's socket before accepting, so a failed open rejects the flow, then relays until the session idles, its conn or socket fails or ctx ends, and closes both.
 // An echo request the socket fails to send is lost alone. Only echo replies come back: an ICMP error about a request does not.
 func (h *Handler) ServeFlow(ctx context.Context, f flow.Flow) {
-	if f.Network() != "icmp" {
-		f.Reject()
+	if !isEcho(f) {
 		return
 	}
 	target := f.Target().Addr().Unmap()
@@ -128,9 +150,8 @@ func (h *Handler) ServeFlow(ctx context.Context, f flow.Flow) {
 	defer end()
 	stop := context.AfterFunc(ctx, end)
 	defer stop()
-	idle := cmp.Or(h.Idle, 30*time.Second)
-	timer := time.AfterFunc(idle, end)
-	defer timer.Stop()
+	touch, stopIdle := idle.After(cmp.Or(h.Idle, defaultIdle), end)
+	defer stopIdle()
 	ident := uint16(h.idents.Add(1))
 
 	var replies sync.WaitGroup
@@ -138,10 +159,7 @@ func (h *Handler) ServeFlow(ctx context.Context, f flow.Flow) {
 	defer end()
 	replies.Go(func() {
 		defer end()
-		reply := byte(echoReply4)
-		if target.Is6() {
-			reply = echoReply6
-		}
+		reply := replyType(target)
 		message := make([]byte, 65535)
 		for {
 			n, from, err := sock.ReadFrom(message)
@@ -154,7 +172,7 @@ func (h *Handler) ServeFlow(ctx context.Context, f flow.Flow) {
 			if !sock.kernelIdent && binary.BigEndian.Uint16(message[4:]) != ident {
 				continue
 			}
-			timer.Reset(idle)
+			touch()
 			// The session puts the client's identifier back.
 			if _, err := conn.Write(message[:n]); err != nil {
 				return
@@ -172,7 +190,7 @@ func (h *Handler) ServeFlow(ctx context.Context, f flow.Flow) {
 		if n < headerSize {
 			continue
 		}
-		timer.Reset(idle)
+		touch()
 		binary.BigEndian.PutUint16(message[4:], ident)
 		// The kernel computes an ICMPv6 checksum on any socket, an ICMPv4 one only on some.
 		if !target.Is6() {
@@ -185,15 +203,5 @@ func (h *Handler) ServeFlow(ctx context.Context, f flow.Flow) {
 
 // checksum returns the Internet checksum of b.
 func checksum(b []byte) uint16 {
-	var sum uint32
-	for ; len(b) >= 2; b = b[2:] {
-		sum += uint32(binary.BigEndian.Uint16(b))
-	}
-	if len(b) == 1 {
-		sum += uint32(b[0]) << 8
-	}
-	for sum>>16 != 0 {
-		sum = sum&0xffff + sum>>16
-	}
-	return ^uint16(sum)
+	return ^ipchecksum.Checksum(b, 0)
 }

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/wzshiming/tun/flow"
+	"github.com/wzshiming/tun/internal/idle"
 )
 
 // Handler serves a UDP session or a TCP conn as a DNS server that mirrors its upstream: every DNS query a client sends gets the answer of the upstream, which is the servers of Upstreams or else the server the client addressed, asked over TCP conns dialled through Dialer that all flows share.
@@ -158,21 +159,21 @@ func (s *session) end() {
 	})
 }
 
-// watch ends s once idle passes without a touch while no query awaits its answer; stop ends the watch.
-func (s *session) watch(idle time.Duration) (stop func() bool) {
-	var timer *time.Timer
+// watch ends s once d passes without a touch while no query awaits its answer; stop ends the watch.
+func (s *session) watch(d time.Duration) (stop func() bool) {
+	var touch func()
 	set := make(chan struct{})
-	timer = time.AfterFunc(idle, func() {
+	touch, stop = idle.After(d, func() {
 		<-set
 		if len(s.slots) > 0 {
-			timer.Reset(idle)
+			touch()
 			return
 		}
 		s.end()
 	})
 	close(set)
-	s.touch = func() { timer.Reset(idle) }
-	return timer.Stop
+	s.touch = touch
+	return stop
 }
 
 // serveUDP answers each datagram of the session from the server it was sent to.
@@ -187,26 +188,11 @@ func (s *session) serveUDP(ctx context.Context, pc net.PacketConn) {
 		if !ok {
 			continue
 		}
-		s.touch()
-		select {
-		case s.slots <- struct{}{}:
-		default:
-			continue
-		}
 		query := bytes.Clone(buf[:n])
-		s.workers.Go(func() {
-			defer func() { <-s.slots }()
-			upstream, servers := s.h.mirrored(server.AddrPort().String())
-			reply, refresh := s.h.answer(ctx, upstream, servers, query)
-			if reply == nil {
-				return
-			}
-			if _, err := pc.WriteTo(fit(reply, query), server); err == nil {
-				s.touch()
-			}
-			if refresh != nil {
-				refresh()
-			}
+		upstream, servers := s.h.mirrored(server.AddrPort().String())
+		s.dispatch(ctx, upstream, servers, query, false, func(reply []byte) error {
+			_, err := pc.WriteTo(fit(reply, query), server)
+			return err
 		})
 	}
 }
@@ -220,32 +206,52 @@ func (s *session) serveTCP(ctx context.Context, conn net.Conn, addressed string)
 		if err != nil {
 			break
 		}
-		s.touch()
+		if !s.dispatch(ctx, upstream, servers, query, true, func(reply []byte) error {
+			writing.Lock()
+			defer writing.Unlock()
+			return writeFrame(conn, reply)
+		}) {
+			return
+		}
+	}
+	s.workers.Wait()
+}
+
+// dispatch answers query on a worker holding a slot, writing the reply with write, touching s once it is written, and then refreshing a stale reply.
+// Over a stream it waits for a slot until ctx ends, and a failed write ends s; else a query finding no slot is dropped, and a failed write loses only its reply.
+// It reports whether query got a slot.
+func (s *session) dispatch(ctx context.Context, upstream string, servers []string, query []byte, stream bool, write func(reply []byte) error) bool {
+	s.touch()
+	if stream {
 		select {
 		case s.slots <- struct{}{}:
 		case <-ctx.Done():
+			return false
+		}
+	} else {
+		select {
+		case s.slots <- struct{}{}:
+		default:
+			return false
+		}
+	}
+	s.workers.Go(func() {
+		defer func() { <-s.slots }()
+		reply, refresh := s.h.answer(ctx, upstream, servers, query)
+		if reply == nil {
 			return
 		}
-		s.workers.Go(func() {
-			defer func() { <-s.slots }()
-			reply, refresh := s.h.answer(ctx, upstream, servers, query)
-			if reply == nil {
-				return
-			}
-			writing.Lock()
-			err := writeFrame(conn, reply)
-			writing.Unlock()
-			if err != nil {
-				s.end()
-				return
-			}
+		if err := write(reply); err == nil {
 			s.touch()
-			if refresh != nil {
-				refresh()
-			}
-		})
-	}
-	s.workers.Wait()
+		} else if stream {
+			s.end()
+			return
+		}
+		if refresh != nil {
+			refresh()
+		}
+	})
+	return true
 }
 
 // readFrame reads one message prefixed with its 2-byte big-endian length.

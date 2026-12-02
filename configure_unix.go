@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/netip"
 	"os/exec"
-	"slices"
 	"strings"
 )
 
@@ -16,6 +15,8 @@ import (
 type step struct {
 	argv []string
 	v6   bool
+	// after, when set, runs once the command succeeded; its warning does not fail the configuration.
+	after func(ctx context.Context, t tools, run runFunc) (warning string)
 }
 
 // tools are the paths of the configuration commands.
@@ -55,28 +56,21 @@ func configure(ctx context.Context, t tools, name string, cfg Config, run runFun
 	if err != nil {
 		return nil, err
 	}
-	hasV4 := slices.ContainsFunc(cfg.Addresses, func(p netip.Prefix) bool { return p.Addr().Is4() })
-	lastV4 := -1
-	for i, s := range ss {
-		if !s.v6 {
-			lastV4 = i
-		}
-	}
 	skipV6 := false
-	for i, s := range ss {
+	for _, s := range ss {
 		if s.v6 && skipV6 {
 			continue
 		}
 		if err = run(ctx, s.argv); err == nil {
-			if i == lastV4 {
-				if warning := afterIPv4(ctx, t, run); warning != "" {
+			if s.after != nil {
+				if warning := s.after(ctx, t, run); warning != "" {
 					warnings = append(warnings, warning)
 				}
 			}
 			continue
 		}
 		cmd := strings.Join(s.argv, " ")
-		if !s.v6 || !hasV4 {
+		if !failureWarns(cfg, s.v6) {
 			return nil, fmt.Errorf("%s: %w", cmd, err)
 		}
 		warnings = append(warnings, fmt.Sprintf("ipv6: %s: %v", cmd, err))

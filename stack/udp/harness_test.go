@@ -427,7 +427,7 @@ func (d relayDialled) opens() int { return len(d.recorded()) }
 
 var _ flow.ListenConfig = (*coneListener)(nil)
 
-// coneListener is a ListenConfig recording each ListenPacket call and answering it with a new coneSocket, or with err once failing, or a coneStalled once stalled; Listen always fails.
+// coneListener is a ListenConfig recording each ListenPacket call and answering it with a new coneSocket, or with err once failing, or a coneStalled once stalled.
 type coneListener struct {
 	mu      sync.Mutex
 	calls   []fakeDial
@@ -444,10 +444,6 @@ func newConeListener(t *testing.T) *coneListener {
 	l := &coneListener{opened: make(chan net.PacketConn, 16), targets: make(chan *coneTarget, 16)}
 	t.Cleanup(l.closeAll)
 	return l
-}
-
-func (l *coneListener) Listen(context.Context, string, string) (net.Listener, error) {
-	return nil, errors.New("coneListener: Listen is not supported")
 }
 
 func (l *coneListener) ListenPacket(ctx context.Context, network, address string) (net.PacketConn, error) {

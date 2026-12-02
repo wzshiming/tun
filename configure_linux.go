@@ -1,7 +1,6 @@
 package tun
 
 import (
-	"context"
 	"errors"
 	"os"
 )
@@ -38,6 +37,3 @@ func steps(t tools, name string, cfg Config) ([]step, error) {
 	}
 	return ss, nil
 }
-
-// afterIPv4 runs once the last IPv4 step succeeded; linux needs nothing more.
-func afterIPv4(context.Context, tools, runFunc) (warning string) { return "" }

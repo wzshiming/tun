@@ -61,11 +61,6 @@ func (d *Dialer) DialContext(ctx context.Context, network, address string) (net.
 	return conn, err
 }
 
-// Listen is unlogged, as no handler of a flow calls it.
-func (d *Dialer) Listen(ctx context.Context, network, address string) (net.Listener, error) {
-	return d.ListenConfig.Listen(ctx, network, address)
-}
-
 func (d *Dialer) ListenPacket(ctx context.Context, network, address string) (net.PacketConn, error) {
 	pc, err := d.ListenConfig.ListenPacket(ctx, network, address)
 	if err != nil {

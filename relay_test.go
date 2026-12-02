@@ -573,7 +573,7 @@ func TestServeHelperRejectsInvalidRequest(t *testing.T) {
 	code := make(chan int, 1)
 	go func() { code <- serveHelper(b, "tok", open) }()
 	io.ReadFull(a, make([]byte, 3))
-	writeFrame(a, request{MTU: 1500})
+	writeFrame(a, Config{MTU: 1500})
 	var rep reply
 	if err := readFrame(a, &rep); err != nil || rep.Error == "" {
 		t.Errorf("reply = %+v, %v, want an error reply", rep, err)

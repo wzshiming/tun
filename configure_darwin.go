@@ -22,7 +22,13 @@ func steps(t tools, name string, cfg Config) ([]step, error) {
 	}
 	a4, a6 := addresses(cfg)
 	var ss []step
-	add := func(v6 bool, argv ...string) { ss = append(ss, step{argv: argv, v6: v6}) }
+	lastV4 := 0
+	add := func(v6 bool, argv ...string) {
+		if !v6 {
+			lastV4 = len(ss)
+		}
+		ss = append(ss, step{argv: argv, v6: v6})
+	}
 	if a4.IsValid() {
 		add(false, t.ifconfig, name, "inet", a4.String(), a4.Addr().String(), "alias")
 	}
@@ -37,6 +43,7 @@ func steps(t tools, name string, cfg Config) ([]step, error) {
 			add(true, t.route, "-n", "add", "-inet6", p.String(), "-interface", name)
 		}
 	}
+	ss[lastV4].after = afterIPv4
 	return ss, nil
 }
 

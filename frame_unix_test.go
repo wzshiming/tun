@@ -21,8 +21,7 @@ import (
 )
 
 func TestFrameRoundTrip(t *testing.T) {
-	cfg := ttDefaultConfig()
-	want := request{Addresses: cfg.Addresses, MTU: cfg.MTU, Bypass: cfg.Bypass}
+	want := ttDefaultConfig()
 	var buf bytes.Buffer
 	if err := writeFrame(&buf, want); err != nil {
 		t.Fatalf("writeFrame: %v", err)
@@ -31,7 +30,7 @@ func TestFrameRoundTrip(t *testing.T) {
 	if len(frame) < 4 || int(binary.BigEndian.Uint32(frame)) != len(frame)-4 || !json.Valid(frame[4:]) {
 		t.Fatalf("frame %q is not a 4-byte big-endian length followed by that many bytes of JSON", frame)
 	}
-	var got request
+	var got Config
 	// One byte per Read, as a stream socket may deliver it.
 	if err := readFrame(iotest.OneByteReader(bytes.NewReader(frame)), &got); err != nil {
 		t.Fatalf("readFrame: %v", err)

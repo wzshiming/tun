@@ -88,15 +88,18 @@ func listenFamily(network, address string) (ipv6 bool, err error) {
 	case "tcp6", "udp6", "ip6":
 		return true, nil
 	}
-	host, _, err := net.SplitHostPort(address)
-	if err != nil {
-		// Control receives ip networks' addresses without a port.
-		host = address
-	}
-	if ip, err := netip.ParseAddr(host); err == nil && !ip.IsUnspecified() {
+	if ip, err := netip.ParseAddr(hostOf(address)); err == nil && !ip.IsUnspecified() {
 		return ip.Unmap().Is6(), nil
 	}
 	return false, fmt.Errorf("bypass: %s listen address %q must name the family (use udp4/udp6 or a literal address)", network, address)
+}
+
+// hostOf returns address's host; Control receives ip networks' addresses without a port.
+func hostOf(address string) string {
+	if host, _, err := net.SplitHostPort(address); err == nil {
+		return host
+	}
+	return address
 }
 
 // defaultBinder binds sockets to the family's default-route interface, looked up through a per-family cache.
@@ -129,12 +132,7 @@ func lookupDefault(ipv6 bool) (boundIface, error) {
 }
 
 func shouldBind(network, address string, capture []netip.Prefix) (ipv6 bool, ok bool) {
-	host, _, err := net.SplitHostPort(address)
-	if err != nil {
-		// Control receives ip networks' addresses without a port.
-		host = address
-	}
-	literal, err := netip.ParseAddr(host)
+	literal, err := netip.ParseAddr(hostOf(address))
 	if err != nil {
 		return false, false
 	}

@@ -110,7 +110,7 @@ func Open(ctx context.Context, cfg Config) (*Device, error) {
 	var f *os.File
 	if err == nil {
 		conn.SetDeadline(time.Now().Add(relayConnectTimeout))
-		if err = writeFrame(conn, newRequest(cfg)); err == nil {
+		if err = writeFrame(conn, cfg); err == nil {
 			rep, f, err = recvReply(conn)
 		}
 	}

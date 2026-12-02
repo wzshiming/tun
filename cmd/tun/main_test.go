@@ -49,10 +49,6 @@ func TestMain(m *testing.M) {
 
 type failingListener struct{ err error }
 
-func (l failingListener) Listen(context.Context, string, string) (net.Listener, error) {
-	return nil, l.err
-}
-
 func (l failingListener) ListenPacket(context.Context, string, string) (net.PacketConn, error) {
 	return nil, l.err
 }

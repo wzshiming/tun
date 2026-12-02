@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"net/netip"
 	"reflect"
-	"strings"
 	"testing"
 )
 
@@ -44,17 +43,17 @@ func TestRequestCarriesTheConfig(t *testing.T) {
 	cfg := ttDefaultConfig()
 	cfg.Name = "tt0"
 	var buf bytes.Buffer
-	if err := writeFrame(&buf, newRequest(cfg)); err != nil {
+	if err := writeFrame(&buf, cfg); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(buf.String(), `"name":"tt0"`) {
-		t.Errorf("request frame %s carries no name tt0", buf.Bytes()[4:])
+	if got, want := buf.String()[4:], `{"name":"tt0","addresses":["198.18.0.1/30","fd00:6a77:7761::1/64"],"mtu":1500,"bypass":["192.168.0.0/16","10.0.0.0/8","fe80::/64","fd00::/8"]}`; got != want {
+		t.Errorf("request frame %s, want %s", got, want)
 	}
-	var req request
-	if err := readFrame(&buf, &req); err != nil {
+	var got Config
+	if err := readFrame(&buf, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got := req.config(); !reflect.DeepEqual(got, cfg) {
+	if !reflect.DeepEqual(got, cfg) {
 		t.Errorf("request round trip = %+v, want %+v", got, cfg)
 	}
 }

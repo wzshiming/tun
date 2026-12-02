@@ -46,20 +46,8 @@ func (b *syncBuffer) String() string {
 
 type failingListener struct{ err error }
 
-func (l failingListener) Listen(context.Context, string, string) (net.Listener, error) {
-	return nil, l.err
-}
-
 func (l failingListener) ListenPacket(context.Context, string, string) (net.PacketConn, error) {
 	return nil, l.err
-}
-
-func TestDialerListenUsesItsListenConfig(t *testing.T) {
-	listenErr := errors.New("listen refused")
-	d := &Dialer{ListenConfig: failingListener{listenErr}}
-	if l, err := d.Listen(context.Background(), "tcp4", ":0"); !errors.Is(err, listenErr) {
-		t.Fatalf("Listen = %v, %v; want the listen config's error", l, err)
-	}
 }
 
 func TestDialerListenPacketLogsItsFailure(t *testing.T) {

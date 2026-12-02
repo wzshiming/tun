@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/netip"
 
-	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/checksum"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
@@ -43,31 +42,9 @@ func (g *gateway) handleICMP(id stack.TransportEndpointID, pkt *stack.PacketBuff
 	// The stack parses the identifier as the local port.
 	target, client := addrPort(id.LocalAddress, 0), addrPort(id.RemoteAddress, id.LocalPort)
 	key := icmpKey{client.Addr(), target.Addr(), id.LocalPort}
-	var evicted *session
-	g.mu.Lock()
-	c, ok := g.icmp.live[key]
-	if !ok {
-		if g.stopped {
-			g.mu.Unlock()
-			return true
-		}
-		c, evicted = g.icmp.open(&g.mu, &g.clock, key)
-		conn := &icmpConn{session: c, s: g.s, netProto: pkt.NetworkProtocolNumber, key: key}
-		g.flows.Add(1)
-		go g.serve(&capturedFlow{
-			network: "icmp",
-			target:  target,
-			client:  client,
-			accept:  func() (net.Conn, error) { return conn, nil },
-			reject:  func() { c.Close() },
-		})
-	}
-	g.mu.Unlock()
-	if evicted != nil {
-		// Its handler finds the conn closed and returns, which ends the flow.
-		evicted.Close()
-	}
-	c.deliver(datagram{payload: message})
+	receive(g, &g.icmp, key, datagram{payload: message}, "icmp", target, client, func(c *session) net.Conn {
+		return &icmpConn{session: c, s: g.s, netProto: pkt.NetworkProtocolNumber, key: key}
+	})
 	return true
 }
 
@@ -101,39 +78,28 @@ func (c *icmpConn) Write(b []byte) (int, error) {
 	if len(b) > maxSize {
 		return 0, fmt.Errorf("stack: write icmp from %v: %d-byte message exceeds %d bytes", c.key.target, len(b), maxSize)
 	}
-	route, e := c.s.FindRoute(nicID, tcpip.AddrFromSlice(c.key.target.AsSlice()), tcpip.AddrFromSlice(c.key.client.AsSlice()), c.netProto, false)
+	// Both families' echo header is 8 bytes: type, code, checksum, identifier and sequence number.
+	e := c.writePacket(c.s, c.netProto, transProto, c.key.target, c.key.client, header.ICMPv4MinimumSize, b[header.ICMPv4MinimumSize:], func(route *stack.Route, pkt *stack.PacketBuffer, hdr []byte) {
+		copy(hdr, b)
+		binary.BigEndian.PutUint16(hdr[2:], 0)
+		binary.BigEndian.PutUint16(hdr[4:], c.key.ident)
+		xsum := pkt.Data().Checksum()
+		if c.netProto == header.IPv4ProtocolNumber {
+			xsum = ^checksum.Checksum(hdr, xsum)
+		} else {
+			xsum = header.ICMPv6Checksum(header.ICMPv6ChecksumParams{
+				Header:      hdr,
+				Src:         route.LocalAddress(),
+				Dst:         route.RemoteAddress(),
+				PayloadCsum: xsum,
+				PayloadLen:  pkt.Data().Size(),
+			})
+		}
+		binary.BigEndian.PutUint16(hdr[2:], xsum)
+	})
 	if e != nil {
 		return 0, fmt.Errorf("stack: write icmp from %v: %s", c.key.target, e)
 	}
-	defer route.Release()
-	pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{
-		ReserveHeaderBytes: header.ICMPv4MinimumSize + int(route.MaxHeaderLength()),
-		Payload:            buffer.MakeWithData(b[header.ICMPv4MinimumSize:]),
-	})
-	defer pkt.DecRef()
-	pkt.TransportProtocolNumber = transProto
-	// Both families' echo header is 8 bytes: type, code, checksum, identifier and sequence number.
-	hdr := pkt.TransportHeader().Push(header.ICMPv4MinimumSize)
-	copy(hdr, b)
-	binary.BigEndian.PutUint16(hdr[2:], 0)
-	binary.BigEndian.PutUint16(hdr[4:], c.key.ident)
-	xsum := pkt.Data().Checksum()
-	if c.netProto == header.IPv4ProtocolNumber {
-		xsum = ^checksum.Checksum(hdr, xsum)
-	} else {
-		xsum = header.ICMPv6Checksum(header.ICMPv6ChecksumParams{
-			Header:      hdr,
-			Src:         route.LocalAddress(),
-			Dst:         route.RemoteAddress(),
-			PayloadCsum: xsum,
-			PayloadLen:  pkt.Data().Size(),
-		})
-	}
-	binary.BigEndian.PutUint16(hdr[2:], xsum)
-	if e := route.WritePacket(stack.NetworkHeaderParams{Protocol: transProto, TTL: route.DefaultTTL()}, pkt); e != nil {
-		return 0, fmt.Errorf("stack: write icmp from %v: %s", c.key.target, e)
-	}
-	c.touch()
 	return len(b), nil
 }
 

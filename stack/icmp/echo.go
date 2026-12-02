@@ -19,8 +19,7 @@ type Echo struct {
 
 // ServeFlow accepts the session and answers its echo requests until it idles, its conn fails or ctx ends, and then closes it.
 func (h Echo) ServeFlow(ctx context.Context, f flow.Flow) {
-	if f.Network() != "icmp" {
-		f.Reject()
+	if !isEcho(f) {
 		return
 	}
 	conn, err := f.Accept()
@@ -30,11 +29,8 @@ func (h Echo) ServeFlow(ctx context.Context, f flow.Flow) {
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
-	reply := byte(echoReply4)
-	if f.Target().Addr().Unmap().Is6() {
-		reply = echoReply6
-	}
-	idle := cmp.Or(h.Idle, 30*time.Second)
+	reply := replyType(f.Target().Addr())
+	idle := cmp.Or(h.Idle, defaultIdle)
 	message := make([]byte, 65535)
 	for {
 		conn.SetReadDeadline(time.Now().Add(idle))
