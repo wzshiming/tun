@@ -24,16 +24,19 @@ type lookupFunc func(ipv6 bool) (boundIface, error)
 type bindFunc func(c syscall.RawConn, iface boundIface, ipv6 bool) error
 
 // NewDialer returns a dialer that binds sockets for destinations in capture to the default-route interface current at dial time.
+// It looks the interface up again as soon as the OS announces a route or interface change, see Watch, and at least once a
+// minute; where route changes cannot be watched, at least once a second.
 func NewDialer(capture []netip.Prefix) *net.Dialer {
 	// Platforms without interface binding leave bindDefault nil.
 	if bindDefault == nil {
 		return &net.Dialer{}
 	}
-	return newDialer(capture, lookupDefault, bindDefault, time.Now)
+	events.start()
+	return newDialer(capture, lookupDefault, bindDefault, time.Now, events)
 }
 
-func newDialer(capture []netip.Prefix, lookup lookupFunc, bind bindFunc, now func() time.Time) *net.Dialer {
-	b := &defaultBinder{lookup: lookup, bind: bind, now: now}
+func newDialer(capture []netip.Prefix, lookup lookupFunc, bind bindFunc, now func() time.Time, changes changeSource) *net.Dialer {
+	b := &defaultBinder{lookup: lookup, bind: bind, now: now, changes: changes}
 	d := &net.Dialer{
 		Control: func(network, address string, c syscall.RawConn) error {
 			ipv6, ok := shouldBind(network, address, capture)
@@ -53,17 +56,19 @@ func newDialer(capture []netip.Prefix, lookup lookupFunc, bind bindFunc, now fun
 // A bare "udp" or "tcp" with a wildcard or host-name address takes the family net chooses, usually IPv6 on a dual-stack
 // host, so it binds to the IPv6 default interface and fails with ErrNoDefaultRoute on a host routing only IPv4.
 // Any family without a default route fails the same way.
-// The interface is fixed when the socket is created: a later default-route change does not move the socket.
+// The interface is fixed when the socket is created: a later default-route change does not move the socket, so a caller
+// that wants sockets to follow it closes them on a Change from Watch. New sockets follow it as NewDialer's do.
 // An empty capture, or a platform that cannot bind, yields a zero-value ListenConfig.
 func NewListenConfig(capture []netip.Prefix) *net.ListenConfig {
 	if len(capture) == 0 || bindDefault == nil {
 		return &net.ListenConfig{}
 	}
-	return newListenConfig(lookupDefault, bindDefault, time.Now)
+	events.start()
+	return newListenConfig(lookupDefault, bindDefault, time.Now, events)
 }
 
-func newListenConfig(lookup lookupFunc, bind bindFunc, now func() time.Time) *net.ListenConfig {
-	b := &defaultBinder{lookup: lookup, bind: bind, now: now}
+func newListenConfig(lookup lookupFunc, bind bindFunc, now func() time.Time, changes changeSource) *net.ListenConfig {
+	b := &defaultBinder{lookup: lookup, bind: bind, now: now, changes: changes}
 	return &net.ListenConfig{
 		Control: func(network, address string, c syscall.RawConn) error {
 			switch network {
@@ -104,14 +109,16 @@ func hostOf(address string) string {
 
 // defaultBinder binds sockets to the family's default-route interface, looked up through a per-family cache.
 type defaultBinder struct {
-	cache  routeCache
-	lookup lookupFunc
-	bind   bindFunc
-	now    func() time.Time
+	cache   routeCache
+	lookup  lookupFunc
+	bind    bindFunc
+	now     func() time.Time
+	changes changeSource
 }
 
 func (b *defaultBinder) bindSocket(c syscall.RawConn, ipv6 bool) error {
-	iface, err := b.cache.get(ipv6, b.now(), b.lookup)
+	gen, watching := b.changes.generation()
+	iface, err := b.cache.get(ipv6, b.now(), gen, watching, b.lookup)
 	if err != nil {
 		return err
 	}
@@ -164,31 +171,42 @@ func shouldBind(network, address string, capture []netip.Prefix) (ipv6 bool, ok 
 	return false, false
 }
 
-const routeTTL = time.Second
+const (
+	// routeTTL is how long a lookup is kept while route changes cannot be watched.
+	routeTTL = time.Second
+	// watchedRouteTTL is how long a lookup is kept while route changes are watched, a fallback should an event be missed.
+	watchedRouteTTL = time.Minute
+)
 
 type routeEntry struct {
 	iface   boundIface
 	err     error
+	gen     uint64
 	expires time.Time
 }
 
-// routeCache caches failed lookups too, so a missing route costs one lookup per TTL rather than one per dial.
+// routeCache caches failed lookups too, so a missing route costs one lookup per change or TTL rather than one per dial.
+// An entry holds until it expires or a route change, which gen counts, comes after it.
 type routeCache struct {
 	mu      sync.Mutex
 	entries map[bool]routeEntry
 }
 
-func (c *routeCache) get(ipv6 bool, now time.Time, lookup lookupFunc) (boundIface, error) {
+func (c *routeCache) get(ipv6 bool, now time.Time, gen uint64, watching bool, lookup lookupFunc) (boundIface, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if e, ok := c.entries[ipv6]; ok && now.Before(e.expires) {
+	if e, ok := c.entries[ipv6]; ok && e.gen == gen && now.Before(e.expires) {
 		return e.iface, e.err
 	}
 	iface, err := lookup(ipv6)
 	if c.entries == nil {
 		c.entries = make(map[bool]routeEntry, 2)
 	}
-	c.entries[ipv6] = routeEntry{iface: iface, err: err, expires: now.Add(routeTTL)}
+	ttl := routeTTL
+	if watching {
+		ttl = watchedRouteTTL
+	}
+	c.entries[ipv6] = routeEntry{iface: iface, err: err, gen: gen, expires: now.Add(ttl)}
 	return iface, err
 }
 

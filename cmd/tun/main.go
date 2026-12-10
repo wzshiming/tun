@@ -110,6 +110,8 @@ type settings struct {
 	dnsCacheSize                                                         int
 	// readyPort is the port of the ready page, which 0 leaves unserved.
 	readyPort uint
+	// resetOnChange closes the relayed connections of a family when its default interface changes.
+	resetOnChange bool
 }
 
 func main() {
@@ -155,6 +157,7 @@ func main() {
 	flag.IntVar(&s.stack.MaxUDPSessions, "max-udp-sessions", 0, "most UDP sessions live at once, the idlest ending for one more (0 means 4096, negative no limit)")
 	flag.IntVar(&s.stack.MaxICMPSessions, "max-icmp-sessions", 0, "most ICMP echo sessions live at once, the idlest ending for one more (0 means 1024, negative no limit)")
 	flag.UintVar(&s.readyPort, "ready-port", 80, "port of the ready page, 0 to serve none")
+	flag.BoolVar(&s.resetOnChange, "reset-on-change", true, "close the TCP connections and UDP sessions of a family when its default interface changes, so that clients reconnect through the new one at once rather than hang until they time out")
 	flag.Parse()
 	if s.readyPort > 65535 {
 		fmt.Fprintf(os.Stderr, "tun: -ready-port %d is not a number from 0 to 65535\n", s.readyPort)
@@ -207,13 +210,34 @@ func run(ctx context.Context, s settings) error {
 	}
 
 	listen := bypass.NewListenConfig(capture)
-	dialer := &flowlog.Dialer{Dialer: bypass.NewDialer(capture), ListenConfig: listen}
+	relayed := &tracker{Dialer: bypass.NewDialer(capture), ListenConfig: listen}
+	dialer := &flowlog.Dialer{Dialer: relayed, ListenConfig: relayed}
+	watchDefaultInterface(ctx, relayed, s.resetOnChange)
 	err = stack.Serve(ctx, dev.Device, newHandler(dialer, listen, s), s.stack)
 	if ctx.Err() != nil {
 		log.Printf("interface %s down", dev.Interface)
 		return nil
 	}
 	return err
+}
+
+// watchDefaultInterface logs each change of a family's default interface for as long as ctx lasts, and if reset, closes the conns of relayed of that family,
+// which stay bound to the old interface.
+func watchDefaultInterface(ctx context.Context, relayed *tracker, reset bool) {
+	changes, err := bypass.Watch(ctx)
+	if err != nil {
+		log.Printf("warning: not watching default interface changes: %v", err)
+		return
+	}
+	go func() {
+		for c := range changes {
+			if !reset {
+				log.Printf("%s", c)
+				continue
+			}
+			log.Printf("%s: closed %d connections and sessions", c, relayed.closeFamily(c.IPv6))
+		}
+	}()
 }
 
 // newHandler relays every flow through dialer, UDP full cone through its ListenPacket, and ICMP echo through sockets of icmpListen, and answers the DNS queries to port 53, of UDP and of TCP, as a mirror of the server they are addressed to, or of s.dnsTargets if any, which it asks over TCP.
