@@ -1,0 +1,55 @@
+// Package ipconfig configures an interface's addresses and routes through the IP Helper API, one address family at a time.
+package ipconfig
+
+import (
+	"net/netip"
+
+	"golang.org/x/sys/windows"
+	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
+)
+
+// LUID configures the interface with this LUID.
+type LUID winipcfg.LUID
+
+func family(v6 bool) winipcfg.AddressFamily {
+	if v6 {
+		return windows.AF_INET6
+	}
+	return windows.AF_INET
+}
+
+// SetInterface sets the family's MTU and metric 0, and turns off router discovery and duplicate address detection.
+// It mirrors configureInterface in golang.zx2c4.com/wireguard/windows/tunnel/addressconfig.go.
+func (c LUID) SetInterface(v6 bool, mtu int) error {
+	row, err := winipcfg.LUID(c).IPInterface(family(v6))
+	if err != nil {
+		return err
+	}
+	row.RouterDiscoveryBehavior = winipcfg.RouterDiscoveryDisabled
+	row.DadTransmits = 0
+	row.ManagedAddressConfigurationSupported = false
+	row.OtherStatefulConfigurationSupported = false
+	row.NLMTU = uint32(mtu)
+	row.UseAutomaticMetric = false
+	row.Metric = 0
+	return row.Set()
+}
+
+// SetAddress makes addr the only address of its family.
+func (c LUID) SetAddress(addr netip.Prefix) error {
+	return winipcfg.LUID(c).SetIPAddressesForFamily(family(addr.Addr().Is6()), []netip.Prefix{addr})
+}
+
+// AddRoutes routes each destination on-link into the interface with metric 0.
+// It adds rather than sets the routes, as setting would flush the subnet route the address brought.
+func (c LUID) AddRoutes(v6 bool, routes []netip.Prefix) error {
+	nextHop := netip.IPv4Unspecified()
+	if v6 {
+		nextHop = netip.IPv6Unspecified()
+	}
+	rows := make([]*winipcfg.RouteData, len(routes))
+	for i, p := range routes {
+		rows[i] = &winipcfg.RouteData{Destination: p, NextHop: nextHop, Metric: 0}
+	}
+	return winipcfg.LUID(c).AddRoutes(rows)
+}

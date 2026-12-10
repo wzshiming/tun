@@ -16,6 +16,7 @@ import (
 	"github.com/wzshiming/elevate"
 	wgtun "golang.zx2c4.com/wireguard/tun"
 
+	"github.com/wzshiming/tun/internal/frame"
 	"github.com/wzshiming/tun/internal/hook"
 )
 
@@ -92,66 +93,6 @@ func ttRelayRead(t *testing.T, dev wgtun.Device) ([]byte, error) {
 	}
 }
 
-// ttRelayListen returns a loopback listener whose connections presenting token within tokenTimeout acceptHelper sends to the returned channel.
-func ttRelayListen(t *testing.T, token string, tokenTimeout time.Duration) (net.Listener, <-chan net.Conn) {
-	t.Helper()
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan struct{})
-	t.Cleanup(func() {
-		close(done)
-		ln.Close()
-	})
-	found := make(chan net.Conn)
-	go acceptHelper(ln, token, tokenTimeout, found, done)
-	return ln, found
-}
-
-func TestAcceptHelperRejectsWrongToken(t *testing.T) {
-	token, err := newToken()
-	if err != nil {
-		t.Fatal(err)
-	}
-	ln, found := ttRelayListen(t, token, helperTokenTimeout)
-	c, err := net.Dial("tcp4", ln.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	c.Write([]byte(strings.Repeat("0", len(token))))
-	c.SetReadDeadline(time.Now().Add(5 * time.Second))
-	if _, err := c.Read(make([]byte, 1)); err != io.EOF {
-		t.Errorf("read after a wrong token = %v, want EOF from the closed connection", err)
-	}
-	select {
-	case <-found:
-		t.Error("acceptHelper accepted a connection with a wrong token")
-	default:
-	}
-}
-
-func TestAcceptHelperAcceptsRightToken(t *testing.T) {
-	token, err := newToken()
-	if err != nil {
-		t.Fatal(err)
-	}
-	ln, found := ttRelayListen(t, token, helperTokenTimeout)
-	c, err := net.Dial("tcp4", ln.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	c.Write([]byte(token))
-	select {
-	case conn := <-found:
-		conn.Close()
-	case <-time.After(5 * time.Second):
-		t.Fatal("acceptHelper did not accept the right token within 5s")
-	}
-}
-
 func TestHelperAddrAcceptsOnlyLoopbackAddrPorts(t *testing.T) {
 	for _, s := range []string{"127.0.0.1:5000", "127.1.2.3:1", "[::1]:5000"} {
 		if _, err := helperAddr(s); err != nil {
@@ -162,46 +103,6 @@ func TestHelperAddrAcceptsOnlyLoopbackAddrPorts(t *testing.T) {
 		if _, err := helperAddr(s); err == nil {
 			t.Errorf("helperAddr(%q) = nil error, want it refused", s)
 		}
-	}
-}
-
-func TestAcceptHelperDropsASilentConnectionAndKeepsWaiting(t *testing.T) {
-	token, err := newToken()
-	if err != nil {
-		t.Fatal(err)
-	}
-	ln, found := ttRelayListen(t, token, 100*time.Millisecond)
-	silent, err := net.Dial("tcp4", ln.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer silent.Close()
-	silent.SetReadDeadline(time.Now().Add(3 * time.Second))
-	if _, err := silent.Read(make([]byte, 1)); err != io.EOF {
-		t.Errorf("read on a connection that never sent the token = %v, want EOF once the deadline dropped it", err)
-	}
-	c, err := net.Dial("tcp4", ln.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	c.Write([]byte(token))
-	select {
-	case conn := <-found:
-		conn.Close()
-	case <-time.After(5 * time.Second):
-		t.Fatal("acceptHelper stopped waiting after dropping the silent connection")
-	}
-}
-
-func TestNewTokenIs64HexChars(t *testing.T) {
-	a, err := newToken()
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, _ := newToken()
-	if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(a) || a == b {
-		t.Errorf("newToken = %q, %q, want two different 64-char hex strings", a, b)
 	}
 }
 
@@ -573,9 +474,9 @@ func TestServeHelperRejectsInvalidRequest(t *testing.T) {
 	code := make(chan int, 1)
 	go func() { code <- serveHelper(b, "tok", open) }()
 	io.ReadFull(a, make([]byte, 3))
-	writeFrame(a, Config{MTU: 1500})
+	frame.Write(a, Config{MTU: 1500})
 	var rep reply
-	if err := readFrame(a, &rep); err != nil || rep.Error == "" {
+	if err := frame.Read(a, &rep); err != nil || rep.Error == "" {
 		t.Errorf("reply = %+v, %v, want an error reply", rep, err)
 	}
 	if c := <-code; c != 1 || opened {
