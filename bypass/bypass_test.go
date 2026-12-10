@@ -73,7 +73,7 @@ func (b *ttBinder) bind(c syscall.RawConn, iface boundIface, ipv6 bool) error {
 // ttControl wires newDialer to the fakes, capturing every destination, at a clock frozen at ttT0.
 func ttControl(t *testing.T, l *ttLookup, b *ttBinder) func(network, address string, c syscall.RawConn) error {
 	t.Helper()
-	d := newDialer(ttCaptureAll, l.lookup, b.bind, ttNow)
+	d := newDialer(ttCaptureAll, l.lookup, b.bind, ttNow, &ttChanges{})
 	if d == nil || d.Control == nil {
 		t.Fatal("newDialer returned no Control hook")
 	}
@@ -136,7 +136,7 @@ func TestRouteCacheReusesLookupWithinTTL(t *testing.T) {
 	var cache routeCache
 	l := &ttLookup{}
 	for _, at := range []time.Duration{0, ttWithinTTL} {
-		if got, err := cache.get(false, ttT0.Add(at), l.lookup); err != nil || got != ttIface(1) {
+		if got, err := cache.get(false, ttT0.Add(at), 0, false, l.lookup); err != nil || got != ttIface(1) {
 			t.Fatalf("get at +%v = (%+v, %v), want the first lookup's (%+v, nil)", at, got, err, ttIface(1))
 		}
 	}
@@ -148,10 +148,10 @@ func TestRouteCacheReusesLookupWithinTTL(t *testing.T) {
 func TestRouteCacheLooksUpAgainAfterTTL(t *testing.T) {
 	var cache routeCache
 	l := &ttLookup{}
-	if _, err := cache.get(false, ttT0, l.lookup); err != nil {
+	if _, err := cache.get(false, ttT0, 0, false, l.lookup); err != nil {
 		t.Fatalf("first get error = %v", err)
 	}
-	if got, err := cache.get(false, ttT0.Add(ttPastTTL), l.lookup); err != nil || got != ttIface(2) {
+	if got, err := cache.get(false, ttT0.Add(ttPastTTL), 0, false, l.lookup); err != nil || got != ttIface(2) {
 		t.Errorf("get %v later = (%+v, %v), want a fresh lookup's (%+v, nil)", ttPastTTL, got, err, ttIface(2))
 	}
 }
@@ -160,7 +160,7 @@ func TestRouteCacheCachesLookupErrorForTTL(t *testing.T) {
 	var cache routeCache
 	l := &ttLookup{err: ttErrLookup}
 	for _, at := range []time.Duration{0, ttWithinTTL} {
-		if _, err := cache.get(false, ttT0.Add(at), l.lookup); !errors.Is(err, ttErrLookup) {
+		if _, err := cache.get(false, ttT0.Add(at), 0, false, l.lookup); !errors.Is(err, ttErrLookup) {
 			t.Fatalf("get at +%v error = %v, want %v", at, err, ttErrLookup)
 		}
 	}
@@ -168,7 +168,7 @@ func TestRouteCacheCachesLookupErrorForTTL(t *testing.T) {
 		t.Fatalf("lookups = %d for two failing gets %v apart, want 1: the error was not cached", len(l.families), ttWithinTTL)
 	}
 	l.err = nil
-	if _, err := cache.get(false, ttT0.Add(ttPastTTL), l.lookup); err != nil {
+	if _, err := cache.get(false, ttT0.Add(ttPastTTL), 0, false, l.lookup); err != nil {
 		t.Errorf("get %v after the failure error = %v, want nil: the cached error outlived the TTL", ttPastTTL, err)
 	}
 }
@@ -176,11 +176,11 @@ func TestRouteCacheCachesLookupErrorForTTL(t *testing.T) {
 func TestRouteCacheInvalidateForcesLookup(t *testing.T) {
 	var cache routeCache
 	l := &ttLookup{}
-	if _, err := cache.get(false, ttT0, l.lookup); err != nil {
+	if _, err := cache.get(false, ttT0, 0, false, l.lookup); err != nil {
 		t.Fatalf("first get error = %v", err)
 	}
 	cache.invalidate(false)
-	if got, err := cache.get(false, ttT0, l.lookup); err != nil || got != ttIface(2) {
+	if got, err := cache.get(false, ttT0, 0, false, l.lookup); err != nil || got != ttIface(2) {
 		t.Errorf("get after invalidate(false) = (%+v, %v), want a fresh lookup's (%+v, nil)", got, err, ttIface(2))
 	}
 }
@@ -193,7 +193,7 @@ func TestRouteCacheKeepsFamiliesApart(t *testing.T) {
 		want boundIface
 	}{{false, ttIface(1)}, {true, ttIface(2)}, {false, ttIface(1)}, {true, ttIface(2)}}
 	for i, step := range steps {
-		if got, err := cache.get(step.ipv6, ttT0, l.lookup); err != nil || got != step.want {
+		if got, err := cache.get(step.ipv6, ttT0, 0, false, l.lookup); err != nil || got != step.want {
 			t.Fatalf("get #%d (ipv6=%t) = (%+v, %v), want (%+v, nil)", i+1, step.ipv6, got, err, step.want)
 		}
 	}
@@ -206,13 +206,13 @@ func TestRouteCacheInvalidateDropsOnlyThatFamily(t *testing.T) {
 	var cache routeCache
 	l := &ttLookup{}
 	for _, ipv6 := range []bool{false, true} {
-		if _, err := cache.get(ipv6, ttT0, l.lookup); err != nil {
+		if _, err := cache.get(ipv6, ttT0, 0, false, l.lookup); err != nil {
 			t.Fatalf("get(ipv6=%t) error = %v", ipv6, err)
 		}
 	}
 	cache.invalidate(true)
 	for _, ipv6 := range []bool{false, true} {
-		if _, err := cache.get(ipv6, ttT0, l.lookup); err != nil {
+		if _, err := cache.get(ipv6, ttT0, 0, false, l.lookup); err != nil {
 			t.Fatalf("get(ipv6=%t) after invalidate(true) error = %v", ipv6, err)
 		}
 	}
@@ -262,7 +262,7 @@ func TestNewDialerControlLeavesLoopbackUnbound(t *testing.T) {
 
 func TestNewDialerControlLeavesUncapturedDestinationUnbound(t *testing.T) {
 	l, b := &ttLookup{}, &ttBinder{}
-	d := newDialer(ttCaptureLab, l.lookup, b.bind, ttNow)
+	d := newDialer(ttCaptureLab, l.lookup, b.bind, ttNow, &ttChanges{})
 	if d == nil || d.Control == nil {
 		t.Fatal("newDialer returned no Control hook")
 	}

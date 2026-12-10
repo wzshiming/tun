@@ -15,7 +15,7 @@ import (
 // ttListenControl wires newListenConfig to the fakes at a clock frozen at ttT0.
 func ttListenControl(t *testing.T, l *ttLookup, b *ttBinder) func(network, address string, c syscall.RawConn) error {
 	t.Helper()
-	lc := newListenConfig(l.lookup, b.bind, ttNow)
+	lc := newListenConfig(l.lookup, b.bind, ttNow, &ttChanges{})
 	if lc == nil || lc.Control == nil {
 		t.Fatal("newListenConfig returned no Control hook")
 	}
@@ -99,7 +99,7 @@ func TestNewListenConfigWithoutCaptureHasNoControl(t *testing.T) {
 
 func TestNewListenConfigListenPacketBareUDPReachesControlFamilySuffixed(t *testing.T) {
 	l, b := &ttLookup{}, &ttBinder{}
-	lc := newListenConfig(l.lookup, b.bind, ttNow)
+	lc := newListenConfig(l.lookup, b.bind, ttNow, &ttChanges{})
 	var networks []string
 	control := lc.Control
 	lc.Control = func(network, address string, c syscall.RawConn) error {
@@ -149,7 +149,7 @@ func TestNewListenConfigControlBindsNoUnixSocket(t *testing.T) {
 
 func TestNewListenConfigListenPacketFailsWithoutDefaultRoute(t *testing.T) {
 	l, b := &ttLookup{err: fmt.Errorf("tt: %w", ErrNoDefaultRoute)}, &ttBinder{}
-	conn, err := newListenConfig(l.lookup, b.bind, ttNow).ListenPacket(t.Context(), "udp4", "127.0.0.1:0")
+	conn, err := newListenConfig(l.lookup, b.bind, ttNow, &ttChanges{}).ListenPacket(t.Context(), "udp4", "127.0.0.1:0")
 	if err == nil {
 		conn.Close()
 	}
@@ -179,7 +179,7 @@ func TestNewListenConfigControlInvalidatesCacheAfterBindError(t *testing.T) {
 func TestNewListenConfigControlReusesLookupWithinTTL(t *testing.T) {
 	l, b := &ttLookup{}, &ttBinder{}
 	now := ttT0
-	lc := newListenConfig(l.lookup, b.bind, func() time.Time { return now })
+	lc := newListenConfig(l.lookup, b.bind, func() time.Time { return now }, &ttChanges{})
 	for _, at := range []time.Duration{0, ttWithinTTL} {
 		now = ttT0.Add(at)
 		if err := lc.Control("udp4", ":0", &ttRawConn{}); err != nil {

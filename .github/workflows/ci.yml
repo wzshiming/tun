@@ -71,7 +71,7 @@ jobs:
         run: |
           sudo -n env TUN_E2E=1 "$RUNNER_TEMP/tun-e2e.test" -test.v -test.timeout 6m | tee "$RUNNER_TEMP/tun-e2e-root.log"
           tests="TestE2ERoot TestE2EBypassBindsUDPToIPv4DefaultInterface"
-          if [ "$RUNNER_OS" = Linux ]; then tests="$tests TestE2ERootBypassFollowsPolicyRouting"; fi
+          if [ "$RUNNER_OS" = Linux ]; then tests="$tests TestE2ERootBypassFollowsPolicyRouting TestE2ERootBypassWatchFollowsDefaultRouteChange"; fi
           for t in $tests; do
             grep -qF -- "--- PASS: $t (" "$RUNNER_TEMP/tun-e2e-root.log" || { echo "$t did not pass"; exit 1; }
           done
