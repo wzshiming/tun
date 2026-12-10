@@ -15,7 +15,7 @@ import (
 )
 
 // ttTools point at paths that do not exist, so even a stray exec cannot change the host.
-var ttTools = tools{ifconfig: "/tt/sbin/ifconfig", route: "/tt/sbin/route", ip: "/tt/sbin/ip"}
+var ttTools = tools{ifconfig: "/tt/sbin/ifconfig", route: "/tt/sbin/route"}
 
 // ttErrFileExists is the failure a recorded command returns; "File exists" gets no special case outside the scoped default route.
 var ttErrFileExists = errors.New("exit status 2: RTNETLINK answers: File exists")

@@ -1,10 +1,12 @@
 package tun
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"net/netip"
+	"os/exec"
 	"regexp"
 	"strings"
 )
@@ -83,4 +85,13 @@ func scopedDefault(ctx context.Context, route string, run runFunc) (argv []strin
 		err = run(ctx, argv)
 	}
 	return argv, err
+}
+
+// defaultRun runs argv without a shell; a failure's error carries the command's combined output.
+func defaultRun(ctx context.Context, argv []string) error {
+	out, err := exec.CommandContext(ctx, argv[0], argv[1:]...).CombinedOutput()
+	if out = bytes.TrimSpace(out); err != nil && len(out) > 0 {
+		err = fmt.Errorf("%w: %s", err, out)
+	}
+	return err
 }

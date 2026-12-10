@@ -546,22 +546,22 @@ func ttTool(name string, paths ...string) string {
 	return path
 }
 
-// ttRouteTool and ttIPTool are the route (macOS) and ip (Linux) commands the library configures the TUN with.
+// ttRouteTool is the route command the library configures the TUN with on macOS.
 func ttRouteTool() string { return ttTool("route", "/sbin/route") }
-func ttIPTool() string    { return ttTool("ip", "/sbin/ip", "/usr/sbin/ip", "/bin/ip", "/usr/bin/ip") }
 
-// ttRouteDev returns the interface a macOS or Linux host routes ip through, or "" when it has no route.
+// ttRouteDev returns the interface a macOS or Linux host routes ip through, asking a Linux kernel over netlink,, or "" when it has no route.
 func ttRouteDev(t *testing.T, ip string) string {
 	t.Helper()
-	route, ipTool := ttRouteTool(), ttIPTool()
+	if runtime.GOOS == "linux" {
+		dev, err := ttKernelRoute(netip.MustParseAddr(ip))
+		if err != nil {
+			t.Logf("route to %s: %v", ip, err)
+		}
+		return dev
+	}
+	route := ttRouteTool()
 	argv, key := []string{route, "-n", "get", ip}, "interface:"
-	v6 := netip.MustParseAddr(ip).Is6()
-	switch {
-	case runtime.GOOS == "linux" && v6:
-		argv, key = []string{ipTool, "-6", "route", "get", ip}, "dev"
-	case runtime.GOOS == "linux":
-		argv, key = []string{ipTool, "route", "get", ip}, "dev"
-	case v6:
+	if netip.MustParseAddr(ip).Is6() {
 		argv = []string{route, "-n", "get", "-inet6", ip}
 	}
 	out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput()
@@ -597,7 +597,8 @@ func ttLogRoutes(t *testing.T, when, phys string) (scoped string) {
 		return string(out)
 	}
 	if runtime.GOOS == "linux" {
-		run(ttIPTool(), "route", "get", "1.1.1.1")
+		dev, err := ttKernelRoute(netip.MustParseAddr("1.1.1.1"))
+		logOutput("route to 1.1.1.1", dev, err)
 		return ""
 	}
 	route := ttRouteTool()

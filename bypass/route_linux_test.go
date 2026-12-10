@@ -6,8 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/netip"
+	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/wzshiming/tun/internal/netlink"
 )
 
 const (
@@ -124,5 +131,124 @@ func TestParseRoute6SkipsMalformedRows(t *testing.T) {
 	))
 	if err != nil || got != "eth0" {
 		t.Errorf("parseRoute6 = (%q, %v), want (\"eth0\", nil) past a truncated row and a bad-metric row", got, err)
+	}
+}
+
+func TestKernelDefaultRejectsAnythingButAUnicastDefaultRoute(t *testing.T) {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lo := slices.IndexFunc(ifaces, func(i net.Interface) bool { return i.Flags&net.FlagLoopback != 0 })
+	if lo < 0 {
+		t.Skip("no loopback interface")
+	}
+	loIndex := ifaces[lo].Index
+	errNetlink := errors.New("tt: netlink fails")
+	for _, tc := range []struct {
+		name  string
+		route netlink.Route
+		err   error
+	}{
+		{"netlink fails", netlink.Route{}, errNetlink},
+		{"a capture route narrower than a default", netlink.Route{Bits: 1, Type: unix.RTN_UNICAST, Index: loIndex}, nil},
+		{"an unreachable default", netlink.Route{Type: unix.RTN_UNREACHABLE, Index: loIndex}, nil},
+		{"a multipath default naming no interface", netlink.Route{Type: unix.RTN_UNICAST}, nil},
+		{"a default out of loopback", netlink.Route{Type: unix.RTN_UNICAST, Index: loIndex}, nil},
+		{"a default out of a missing interface", netlink.Route{Type: unix.RTN_UNICAST, Index: 1 << 30}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ttRouteGet(t, func(netip.Addr) (netlink.Route, error) { return tc.route, tc.err })
+			if iface, err := kernelDefault(false); err == nil {
+				t.Errorf("kernelDefault = %+v, want an error so DefaultInterface reads /proc instead", iface)
+			}
+		})
+	}
+}
+
+func TestKernelDefaultAsksForTheFamilysProbe(t *testing.T) {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := slices.IndexFunc(ifaces, func(i net.Interface) bool { return i.Flags&net.FlagLoopback == 0 })
+	if up < 0 {
+		t.Skip("no interface but loopback")
+	}
+	for _, ipv6 := range []bool{false, true} {
+		var asked netip.Addr
+		ttRouteGet(t, func(dst netip.Addr) (netlink.Route, error) {
+			asked = dst
+			return netlink.Route{Type: unix.RTN_UNICAST, Index: ifaces[up].Index}, nil
+		})
+		iface, err := kernelDefault(ipv6)
+		if err != nil || iface.Index != ifaces[up].Index {
+			t.Errorf("kernelDefault(%t) = %+v, %v; want %s", ipv6, iface, err, ifaces[up].Name)
+		}
+		if asked.Is6() != ipv6 || !asked.IsGlobalUnicast() || asked.IsPrivate() {
+			t.Errorf("kernelDefault(%t) asked for %s, want a public address of the family", ipv6, asked)
+		}
+	}
+}
+
+func ttRouteGet(t *testing.T, fn func(netip.Addr) (netlink.Route, error)) {
+	t.Helper()
+	prev := routeGet
+	t.Cleanup(func() { routeGet = prev })
+	routeGet = fn
+}
+
+// TestDefaultInterfaceFollowsPolicyRoutingInNetns builds, in a new network namespace, a main-table default on main0 and a rule sending every lookup to a table whose default is on policy0.
+func TestDefaultInterfaceFollowsPolicyRoutingInNetns(t *testing.T) {
+	err := netlink.InNewNetns(func() {
+		index := map[string]int{}
+		for _, pair := range [][2]string{{"main0", "main1"}, {"policy0", "policy1"}, {"tun0", "tun1"}} {
+			if err := netlink.AddVeth(pair[0], pair[1]); err != nil {
+				t.Errorf("AddVeth(%s, %s): %v", pair[0], pair[1], err)
+				return
+			}
+			for _, name := range pair {
+				iface, err := net.InterfaceByName(name)
+				if err == nil {
+					err = netlink.SetUp(iface.Index)
+				}
+				if err != nil {
+					t.Errorf("bringing %s up: %v", name, err)
+					return
+				}
+				index[name] = iface.Index
+			}
+		}
+		check := func(when, want string) {
+			t.Helper()
+			if iface, err := DefaultInterface(false); err != nil || iface.Name != want {
+				t.Errorf("DefaultInterface(false) %s = %+v, %v; want %s", when, iface, err, want)
+			}
+		}
+		if _, err := DefaultInterface(false); !errors.Is(err, ErrNoDefaultRoute) {
+			t.Errorf("DefaultInterface(false) without routes = %v, want ErrNoDefaultRoute", err)
+		}
+		def := netip.MustParsePrefix("0.0.0.0/0")
+		if err := netlink.AddRoute(index["main0"], def, unix.RT_TABLE_MAIN); err != nil {
+			t.Errorf("AddRoute(main0): %v", err)
+		}
+		check("with only the main table's default", "main0")
+		if err := netlink.AddRoute(index["policy0"], def, 1000); err != nil {
+			t.Errorf("AddRoute(policy0, table 1000): %v", err)
+		}
+		if err := netlink.AddRule(unix.AF_INET, 1000, 100); err != nil {
+			t.Errorf("AddRule: %v", err)
+		}
+		check("with a rule to table 1000", "policy0")
+		// Capture routes narrower than the default of the table the rule reaches make the kernel's answer tun0; the main table's default is used then.
+		for _, p := range []string{"0.0.0.0/1", "128.0.0.0/1"} {
+			if err := netlink.AddRoute(index["tun0"], netip.MustParsePrefix(p), 1000); err != nil {
+				t.Errorf("AddRoute(%s, tun0): %v", p, err)
+			}
+		}
+		check("with capture routes on tun0", "main0")
+	})
+	if err != nil {
+		t.Skipf("unshare(CLONE_NEWNET): %v", err)
 	}
 }

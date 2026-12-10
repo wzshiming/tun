@@ -4,23 +4,76 @@ package bypass
 
 import (
 	"bufio"
+	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"net"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
 	"syscall"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/wzshiming/tun/internal/netlink"
 )
 
 // DefaultInterface returns the interface holding the family's default route, or ErrNoDefaultRoute when there is none.
+// It asks the kernel which route it would use to reach a public address, so policy rules and tables other than main count;
+// when that route is not a default one, a capture route of a TUN for instance, or netlink fails, it reads the main table's default from /proc.
 func DefaultInterface(ipv6 bool) (*net.Interface, error) {
-	path, parse := "/proc/net/route", parseRoute4
-	if ipv6 {
-		path, parse = "/proc/net/ipv6_route", parseRoute6
+	if iface, err := kernelDefault(ipv6); err == nil {
+		return iface, nil
 	}
-	f, err := os.Open(path)
+	return procDefault(ipv6)
+}
+
+// Public addresses that stand for the Internet; asking the kernel for its route to them sends nothing.
+var (
+	probe4 = netip.MustParseAddr("1.1.1.1")
+	probe6 = netip.MustParseAddr("2606:4700::1111")
+)
+
+// routeGet is netlink.RouteGet, a seam for tests.
+var routeGet = netlink.RouteGet
+
+// kernelDefault returns the interface of the default route the kernel picks for the family's probe address, rules applied.
+func kernelDefault(ipv6 bool) (*net.Interface, error) {
+	probe := probe4
+	if ipv6 {
+		probe = probe6
+	}
+	r, err := routeGet(probe)
+	if err != nil {
+		return nil, err
+	}
+	// A longer match is a route narrower than a default; a TUN's capture routes are, and bypass must not pick the TUN.
+	if r.Bits != 0 || r.Type != unix.RTN_UNICAST || r.Index == 0 {
+		return nil, fmt.Errorf("bypass: the kernel routes %s by %+v, not by a default route", probe, r)
+	}
+	iface, err := net.InterfaceByIndex(r.Index)
+	if err != nil {
+		return nil, err
+	}
+	if iface.Flags&net.FlagLoopback != 0 {
+		return nil, fmt.Errorf("bypass: the kernel routes %s out of loopback %s", probe, iface.Name)
+	}
+	return iface, nil
+}
+
+// procDefault returns the interface of the main table's default route of the family, read from /proc.
+func procDefault(ipv6 bool) (*net.Interface, error) {
+	file, parse := "route", parseRoute4
+	if ipv6 {
+		file, parse = "ipv6_route", parseRoute6
+	}
+	// /proc/net shows the namespace of the process's main thread, thread-self/net that of the calling thread; kernels before 3.17 have only the former.
+	f, err := os.Open("/proc/thread-self/net/" + file)
+	if errors.Is(err, fs.ErrNotExist) {
+		f, err = os.Open("/proc/net/" + file)
+	}
 	if err != nil {
 		return nil, err
 	}
