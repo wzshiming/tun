@@ -54,6 +54,8 @@ func TestE2EHelper(t *testing.T) {
 	captured := ttPrefixes("1.1.1.1/32", "2606:4700:4700::1111/128", netip.PrefixFrom(ttUDPEchoTarget.Addr(), 32).String(), netip.PrefixFrom(ttConeSecondTarget.Addr(), 32).String(), netip.PrefixFrom(ttServed, 32).String())
 	// Captured takes a prefix of each family to cover, here the whole of it.
 	cfg := ttConfig(routes.Captured(ttPrefixes("0.0.0.0/0", "::/0"), captured))
+	// Nothing within the bypass is taken back, NAT64 included.
+	cfg.Include = nil
 	want := captured
 	if got := tun.CaptureRoutes(cfg); len(got) != len(want) || slices.ContainsFunc(want, func(p netip.Prefix) bool { return !slices.Contains(got, p) }) {
 		t.Fatalf("CaptureRoutes = %v, want exactly %v", got, want)

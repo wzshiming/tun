@@ -253,7 +253,7 @@ func TestMainHelpListsTheDNSFlag(t *testing.T) {
 	if code != 0 {
 		t.Errorf("main -h exited %d, want 0", code)
 	}
-	for _, name := range []string{"-addr", "-mtu", "-bypass", "-name", "-dns"} {
+	for _, name := range []string{"-addr", "-mtu", "-bypass", "-include", "-name", "-dns"} {
 		if !strings.Contains(stderr, "\n  "+name+" ") {
 			t.Errorf("main -h printed %q, want it to list %s", stderr, name)
 		}
@@ -362,4 +362,49 @@ func TestReadyAddrsAreNextToTheDeviceAddresses(t *testing.T) {
 	}
 }
 
-// The default bypass leaves the reserved blocks off the TUN, but of ::/8 not the NAT64 prefixes.
+func TestPrefixListDefaultsUntilAFlagSetsIt(t *testing.T) {
+	defaults := []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("::/8")}
+	for _, tc := range []struct {
+		name   string
+		values []string
+		want   string
+	}{
+		{"unset keeps the defaults", nil, "127.0.0.0/8,::/8"},
+		{"a value replaces them", []string{"10.0.0.0/8"}, "10.0.0.0/8"},
+		{"default adds them to others", []string{"default", "10.0.0.0/8"}, "127.0.0.0/8,::/8,10.0.0.0/8"},
+		{"a comma-separated list", []string{"10.0.0.0/8, fd00::/8,default"}, "10.0.0.0/8,fd00::/8,127.0.0.0/8,::/8"},
+		{"an empty value alone leaves none", []string{""}, ""},
+		{"an empty value adds nothing", []string{"", "10.0.0.0/8"}, "10.0.0.0/8"},
+	} {
+		p := &prefixList{defaults: defaults}
+		for _, v := range tc.values {
+			if err := p.Set(v); err != nil {
+				t.Fatalf("%s: Set(%q) = %v", tc.name, v, err)
+			}
+		}
+		if got := p.String(); got != tc.want {
+			t.Errorf("%s: after Set %q the list is %q, want %q", tc.name, tc.values, got, tc.want)
+		}
+	}
+	if err := (&prefixList{}).Set("10.0.0.0/8,10.0.0.1"); err == nil {
+		t.Errorf("Set of a list holding an address without a length = nil, want an error")
+	}
+}
+
+func TestMainAcceptsTheBypassAndIncludeFlags(t *testing.T) {
+	for _, args := range [][]string{
+		{"-bypass=default", "-bypass=10.0.0.0/8,192.168.0.0/16"},
+		{"-bypass="},
+		{"-include="},
+		{"-include=default,64:ff9b:2::/48"},
+	} {
+		if code, stderr := testRunMain(t, args...); code != testStopExitCode {
+			t.Errorf("main %q exited %d with stderr %q, want the flags accepted", args, code, stderr)
+		}
+	}
+	for _, flag := range []string{"-bypass", "-include"} {
+		if code, _ := testRunMain(t, flag+"=10.0.0.1"); code == testStopExitCode {
+			t.Errorf("main %s=10.0.0.1 parsed up to %s, want the address without a length rejected", flag, testStopFlag)
+		}
+	}
+}

@@ -60,26 +60,32 @@ func TestCapturedSplitsAroundACarvedPrefixIntoTheFewestPrefixesSorted(t *testing
 	}
 }
 
-func TestReservedIsSortedWithTheNAT64PrefixesCutOut(t *testing.T) {
-	got := Reserved()
-	for _, want := range []string{"127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/3", "fe80::/10", "ff00::/8"} {
-		if !slices.Contains(got, netip.MustParsePrefix(want)) {
-			t.Errorf("Reserved() = %v, want it to hold %s", got, want)
+func TestLessMergesOverlappingPrefixesBeforeCarving(t *testing.T) {
+	prefixes := func(ss ...string) (ps []netip.Prefix) {
+		for _, s := range ss {
+			ps = append(ps, netip.MustParsePrefix(s))
 		}
+		return ps
 	}
-	if !slices.IsSortedFunc(got, func(a, b netip.Prefix) int { return a.Addr().Compare(b.Addr()) }) {
-		t.Errorf("Reserved() = %v, want it sorted with IPv4 first", got)
-	}
-	for i, p := range got {
-		if p != p.Masked() || slices.ContainsFunc(got[i+1:], p.Overlaps) {
-			t.Errorf("Reserved() holds %v, unmasked or overlapping another", p)
+	for _, tc := range []struct {
+		name        string
+		set, carved []netip.Prefix
+		want        []netip.Prefix
+	}{
+		{"a prefix within another, either order", prefixes("10.1.0.0/16", "10.0.0.0/8", "10.2.0.0/16"), nil, prefixes("10.0.0.0/8")},
+		{"duplicates, unmasked and invalid ones", prefixes("10.0.0.1/8", "10.0.0.0/8", "::/0"), []netip.Prefix{{}}, prefixes("10.0.0.0/8", "::/0")},
+		{"carving splits", prefixes("::/8", "127.0.0.0/8"), prefixes("::/9"), prefixes("127.0.0.0/8", "80::/9")},
+		{"carving everything", prefixes("10.0.0.0/8"), prefixes("0.0.0.0/0"), nil},
+	} {
+		if got := Less(tc.set, tc.carved); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: Less(%v, %v) = %v, want %v", tc.name, tc.set, tc.carved, got, tc.want)
 		}
 	}
 }
 
-func TestReservedLeavesReservedBlocksOffAndNAT64On(t *testing.T) {
+func TestDefaultsLeaveReservedBlocksOffAndNAT64On(t *testing.T) {
 	addresses := []netip.Prefix{netip.MustParsePrefix("198.18.0.1/30"), netip.MustParsePrefix("fd00:6a77:7761::1/64")}
-	routes := Captured(addresses, Reserved())
+	routes := Captured(addresses, Less(DefaultBypass(), DefaultInclude()))
 	contains := func(s string) bool {
 		addr := netip.MustParseAddr(s)
 		for _, p := range routes {

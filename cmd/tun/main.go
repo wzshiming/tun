@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -35,11 +36,7 @@ import (
 type prefixes []netip.Prefix
 
 func (p *prefixes) String() string {
-	s := make([]string, len(*p))
-	for i, v := range *p {
-		s[i] = v.String()
-	}
-	return strings.Join(s, ",")
+	return joinPrefixes(*p)
 }
 
 func (p *prefixes) Set(v string) error {
@@ -49,6 +46,57 @@ func (p *prefixes) Set(v string) error {
 	}
 	*p = append(*p, prefix)
 	return nil
+}
+
+func joinPrefixes(ps []netip.Prefix) string {
+	s := make([]string, len(ps))
+	for i, v := range ps {
+		s[i] = v.String()
+	}
+	return strings.Join(s, ",")
+}
+
+// prefixList is a list of prefixes that defaults to defaults until a flag sets it.
+// Each value is a comma-separated list of CIDR prefixes, or "default" for defaults; an empty value adds nothing, so that a list given only empty values is empty.
+type prefixList struct {
+	defaults []netip.Prefix
+	list     []netip.Prefix
+	set      bool
+}
+
+func (p *prefixList) String() string {
+	if p == nil {
+		return ""
+	}
+	return joinPrefixes(p.get())
+}
+
+func (p *prefixList) Set(v string) error {
+	var add []netip.Prefix
+	for _, item := range strings.Split(v, ",") {
+		switch item = strings.TrimSpace(item); item {
+		case "":
+		case "default":
+			add = append(add, p.defaults...)
+		default:
+			prefix, err := netip.ParsePrefix(item)
+			if err != nil {
+				return err
+			}
+			add = append(add, prefix)
+		}
+	}
+	p.list = append(p.list, add...)
+	p.set = true
+	return nil
+}
+
+// get returns the list the flags gave, else defaults.
+func (p *prefixList) get() []netip.Prefix {
+	if !p.set {
+		return slices.Clone(p.defaults)
+	}
+	return p.list
 }
 
 // settings are what the flags set.
@@ -71,10 +119,13 @@ func main() {
 
 	var s settings
 	cfg := &s.tun
-	var addrs, bypassed prefixes
+	var addrs prefixes
+	bypassed := &prefixList{defaults: routes.DefaultBypass()}
+	included := &prefixList{defaults: routes.DefaultInclude()}
 	flag.Var(&addrs, "addr", "TUN address in CIDR form, repeatable (default 198.18.0.1/30 and fd00:6a77:7761::1/64)")
 	flag.IntVar(&cfg.MTU, "mtu", 1500, "TUN MTU")
-	flag.Var(&bypassed, "bypass", "destination CIDR never captured, repeatable; any given replace the defaults (default 127.0.0.0/8, 169.254.0.0/16, 224.0.0.0/3, fe80::/10, ff00::/8 and ::/8 but for the NAT64 prefixes 64:ff9b::/96 and 64:ff9b:1::/48)")
+	flag.Var(bypassed, "bypass", "destination CIDRs left to the existing routes, comma-separated and repeatable; any given replace the defaults, which \"default\" names, and an empty value given alone leaves none")
+	flag.Var(included, "include", "destination CIDRs within -bypass captured all the same, comma-separated and repeatable; any given replace the defaults, which \"default\" names, and an empty value given alone leaves none")
 	flag.StringVar(&cfg.Name, "name", "tun", "interface name (ignored on macOS)")
 	dnsTargets := &s.dnsTargets
 	flag.Func("dns", "host:port of a DNS server mirrored, over TCP, for every DNS query to port 53, repeatable: a later one is asked when the earlier ones fail (default the server the query is addressed to)", func(v string) error {
@@ -112,11 +163,9 @@ func main() {
 	if len(addrs) == 0 {
 		addrs = prefixes{netip.MustParsePrefix("198.18.0.1/30"), netip.MustParsePrefix("fd00:6a77:7761::1/64")}
 	}
-	if len(bypassed) == 0 {
-		bypassed = routes.Reserved()
-	}
 	cfg.Addresses = addrs
-	cfg.Bypass = bypassed
+	cfg.Bypass = bypassed.get()
+	cfg.Include = included.get()
 	s.stack.MTU = cfg.MTU
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

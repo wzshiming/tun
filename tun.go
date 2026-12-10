@@ -29,7 +29,11 @@ type Config struct {
 	MTU int `json:"mtu"`
 	// Bypass lists the destinations left to the existing routes.
 	// Nothing else is: a caller that wants loopback, link-local or multicast destinations off the TUN lists them here.
+	// routes.DefaultBypass returns the reserved blocks such a caller would list.
 	Bypass []netip.Prefix `json:"bypass,omitempty"`
+	// Include lists the destinations within Bypass that are captured all the same, such as routes.DefaultInclude within routes.DefaultBypass.
+	// A destination outside Bypass is captured whether listed or not.
+	Include []netip.Prefix `json:"include,omitempty"`
 }
 
 // Device is an open, configured TUN.
@@ -105,18 +109,28 @@ func validate(cfg Config) error {
 			return fmt.Errorf("tun: invalid bypass prefix %v", p)
 		}
 	}
+	for _, p := range cfg.Include {
+		if !p.IsValid() {
+			return fmt.Errorf("tun: invalid include prefix %v", p)
+		}
+	}
 	return nil
 }
 
-// CaptureRoutes returns the destinations Open captures, as prefixes sorted with IPv4 first: each family with an address, less Bypass and the subnets of Addresses.
+// CaptureRoutes returns the destinations Open captures, as prefixes sorted with IPv4 first: each family with an address, less Bypass but for Include, and less the subnets of Addresses.
 func CaptureRoutes(cfg Config) []netip.Prefix {
-	return routes.Captured(cfg.Addresses, slices.Concat(cfg.Bypass, cfg.Addresses))
+	return routes.Captured(cfg.Addresses, slices.Concat(cfg.bypassed(), cfg.Addresses))
+}
+
+// bypassed returns the destinations left to the existing routes: Bypass less Include.
+func (cfg Config) bypassed() []netip.Prefix {
+	return routes.Less(cfg.Bypass, cfg.Include)
 }
 
 // installRoutes returns the routes Open adds to the TUN: CaptureRoutes with the subnets of Addresses left in, which saves the routes carving them out takes.
 // Each address already routes its subnet into the TUN, so a route that is exactly such a subnet is left to it.
 func installRoutes(cfg Config) []netip.Prefix {
-	return slices.DeleteFunc(routes.Captured(cfg.Addresses, cfg.Bypass), func(p netip.Prefix) bool {
+	return slices.DeleteFunc(routes.Captured(cfg.Addresses, cfg.bypassed()), func(p netip.Prefix) bool {
 		return slices.ContainsFunc(cfg.Addresses, func(a netip.Prefix) bool { return a.Masked() == p })
 	})
 }

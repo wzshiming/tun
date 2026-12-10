@@ -25,9 +25,10 @@ func Captured(addresses, carved []netip.Prefix) []netip.Prefix {
 	return less(set, carved)
 }
 
-// Reserved returns the destinations that are no host's to reach through a TUN, to carve off one: whole reserved blocks, so that carving them out of a family leaves few routes.
-func Reserved() []netip.Prefix {
-	return less([]netip.Prefix{
+// DefaultBypass returns the reserved blocks a TUN leaves to the existing routes unless configured otherwise: destinations that are no host's to reach through it.
+// They are whole blocks, so that carving them out of a family leaves few routes; DefaultInclude names the destinations within them that are captured all the same.
+func DefaultBypass() []netip.Prefix {
+	return []netip.Prefix{
 		netip.MustParsePrefix("127.0.0.0/8"),
 		netip.MustParsePrefix("169.254.0.0/16"),
 		// Multicast, the reserved 240.0.0.0/4 and with it the limited broadcast address.
@@ -36,11 +37,30 @@ func Reserved() []netip.Prefix {
 		netip.MustParsePrefix("::/8"),
 		netip.MustParsePrefix("fe80::/10"),
 		netip.MustParsePrefix("ff00::/8"),
-	}, []netip.Prefix{
-		// The NAT64 prefixes of RFC 6052 and RFC 8215 are destinations, though they lie in ::/8.
+	}
+}
+
+// DefaultInclude returns the destinations within DefaultBypass that are captured unless configured otherwise: the NAT64 prefixes of RFC 6052 and RFC 8215, which lie in ::/8.
+func DefaultInclude() []netip.Prefix {
+	return []netip.Prefix{
 		netip.MustParsePrefix("64:ff9b::/96"),
 		netip.MustParsePrefix("64:ff9b:1::/48"),
-	})
+	}
+}
+
+// Less returns the addresses of set without those of carved, as disjoint masked prefixes sorted with IPv4 first.
+// The prefixes of set may overlap; the invalid ones of either are skipped.
+func Less(set, carved []netip.Prefix) []netip.Prefix {
+	var disjoint []netip.Prefix
+	for _, p := range set {
+		p = p.Masked()
+		// Two prefixes overlap only when one holds the other: p goes when one held already covers it, else it replaces those it covers.
+		if !p.IsValid() || slices.ContainsFunc(disjoint, func(d netip.Prefix) bool { return d.Overlaps(p) && d.Bits() <= p.Bits() }) {
+			continue
+		}
+		disjoint = append(slices.DeleteFunc(disjoint, p.Overlaps), p)
+	}
+	return less(disjoint, carved)
 }
 
 // less returns set, whose prefixes are disjoint, without the addresses of carved, sorted with IPv4 first; it skips the invalid prefixes of carved.
