@@ -3,7 +3,6 @@
 package tun
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"net/netip"
@@ -11,7 +10,7 @@ import (
 	"strings"
 )
 
-// step is one configuration command; v6 marks the IPv6 ones, which IPv4 can do without.
+// step is one configuration command, on linux a netlink request written as an ip(8) command; v6 marks the IPv6 ones, which IPv4 can do without.
 type step struct {
 	argv []string
 	v6   bool
@@ -19,21 +18,15 @@ type step struct {
 	after func(ctx context.Context, t tools, run runFunc) (warning string)
 }
 
-// tools are the paths of the configuration commands.
+// tools are the paths of the configuration commands; linux needs none.
 type tools struct {
-	ifconfig, route, ip string
+	ifconfig, route string
 }
 
-// runFunc runs argv without a shell; a failure's error carries the command's combined output.
+// runFunc carries out a step's argv.
 type runFunc func(ctx context.Context, argv []string) error
 
-var runCommand runFunc = func(ctx context.Context, argv []string) error {
-	out, err := exec.CommandContext(ctx, argv[0], argv[1:]...).CombinedOutput()
-	if out = bytes.TrimSpace(out); err != nil && len(out) > 0 {
-		err = fmt.Errorf("%w: %s", err, out)
-	}
-	return err
-}
+var runCommand runFunc = defaultRun
 
 var runOutput = func(ctx context.Context, argv []string) ([]byte, error) {
 	return exec.CommandContext(ctx, argv[0], argv[1:]...).Output()

@@ -3,6 +3,9 @@ package e2e
 import (
 	"context"
 	"errors"
+	"net"
+	"net/netip"
+	"os"
 	"syscall"
 	"testing"
 	"time"
@@ -10,6 +13,8 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/wzshiming/tun/bypass"
+	"github.com/wzshiming/tun/internal/hook"
+	"github.com/wzshiming/tun/internal/netlink"
 )
 
 func TestE2EBypassBindsUDPToIPv4DefaultInterface(t *testing.T) {
@@ -83,4 +88,68 @@ func bypassFixBoundDevice(t *testing.T, conn any) string {
 		t.Fatalf("getsockopt(SO_BINDTODEVICE) error = %v", optErr)
 	}
 	return device
+}
+
+// TestE2ERootBypassFollowsPolicyRouting checks DefaultInterface in a new network namespace whose main table holds a default on main0 while a rule sends every lookup to a table whose default is on policy0, as wg-quick and Tailscale set up.
+func TestE2ERootBypassFollowsPolicyRouting(t *testing.T) {
+	ttGate(t)
+	if !hook.IsElevated() {
+		t.Skip("needs root")
+	}
+	families := []struct {
+		ipv6   bool
+		family byte
+		def    string
+	}{{false, unix.AF_INET, "0.0.0.0/0"}}
+	if _, err := os.Stat("/proc/net/if_inet6"); err == nil {
+		families = append(families, struct {
+			ipv6   bool
+			family byte
+			def    string
+		}{true, unix.AF_INET6, "::/0"})
+	} else {
+		t.Log("the kernel has no IPv6; checking IPv4 only")
+	}
+	err := netlink.InNewNetns(func() {
+		index := map[string]int{}
+		for _, pair := range [][2]string{{"main0", "main1"}, {"policy0", "policy1"}} {
+			if err := netlink.AddVeth(pair[0], pair[1]); err != nil {
+				t.Errorf("AddVeth(%s, %s): %v", pair[0], pair[1], err)
+				return
+			}
+			for _, name := range pair {
+				iface, err := net.InterfaceByName(name)
+				if err == nil {
+					err = netlink.SetUp(iface.Index)
+				}
+				if err != nil {
+					t.Errorf("bringing %s up: %v", name, err)
+					return
+				}
+				index[name] = iface.Index
+			}
+		}
+		for _, f := range families {
+			def := netip.MustParsePrefix(f.def)
+			if err := netlink.AddRoute(index["main0"], def, unix.RT_TABLE_MAIN); err != nil {
+				t.Errorf("AddRoute(%s, main0): %v", def, err)
+				continue
+			}
+			if iface, err := bypass.DefaultInterface(f.ipv6); err != nil || iface.Name != "main0" {
+				t.Errorf("DefaultInterface(%t) with only the main table's default = %+v, %v; want main0", f.ipv6, iface, err)
+			}
+			if err := netlink.AddRoute(index["policy0"], def, 51820); err != nil {
+				t.Errorf("AddRoute(%s, policy0, table 51820): %v", def, err)
+			}
+			if err := netlink.AddRule(f.family, 51820, 100); err != nil {
+				t.Errorf("AddRule(table 51820): %v", err)
+			}
+			if iface, err := bypass.DefaultInterface(f.ipv6); err != nil || iface.Name != "policy0" {
+				t.Errorf("DefaultInterface(%t) with a rule to table 51820 = %+v, %v; want policy0, which holds the default the kernel uses", f.ipv6, iface, err)
+			}
+		}
+	})
+	if err != nil {
+		t.Fatalf("unshare(CLONE_NEWNET) as root: %v", err)
+	}
 }
