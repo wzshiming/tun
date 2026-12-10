@@ -104,6 +104,24 @@ func TestInstallRoutesAreCaptureRoutesPlusOwnSubnets(t *testing.T) {
 	}
 }
 
+// Include captures what it names within Bypass, and nothing outside it.
+func TestCaptureRoutesTakeIncludeBackFromBypass(t *testing.T) {
+	cfg := Config{
+		Addresses: ttPrefixes("198.18.0.1/30", "fd00:6a77:7761::1/64"),
+		Bypass:    ttPrefixes("10.0.0.0/8", "::/8"),
+		Include:   ttPrefixes("10.1.0.0/16", "64:ff9b::/96", "192.168.0.0/16"),
+	}
+	left := ttPrefixes("10.0.0.0/8", "::/8", "198.18.0.0/30", "fd00:6a77:7761::/64")
+	want := ttSet(slices.Concat(ttSet(ttPrefixes("0.0.0.0/0", "::/0"), left), ttPrefixes("10.1.0.0/16", "64:ff9b::/96")), nil)
+	if got := ttSet(CaptureRoutes(cfg), nil); !slices.Equal(got, want) {
+		t.Errorf("CaptureRoutes = %v\nwant the set %v", CaptureRoutes(cfg), want)
+	}
+	own := ttPrefixes("198.18.0.0/30", "fd00:6a77:7761::/64")
+	if got, want := ttSet(installRoutes(cfg), nil), ttSet(slices.Concat(CaptureRoutes(cfg), own), nil); !slices.Equal(got, want) {
+		t.Errorf("installRoutes = %v\nwant the set %v", installRoutes(cfg), want)
+	}
+}
+
 // Bypass wins over the subnet of an address it covers.
 func TestInstallRoutesLeaveOutABypassedOwnSubnet(t *testing.T) {
 	cfg := Config{Addresses: ttPrefixes("198.18.0.1/30"), Bypass: ttPrefixes("198.18.0.0/15")}

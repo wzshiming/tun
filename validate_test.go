@@ -63,6 +63,7 @@ func TestValidate(t *testing.T) {
 		{"rejects a zero-length IPv6 prefix", func(c *Config) { c.Addresses = ttPrefixes("fd00::1/0") }, true, "fd00::1"},
 		{"accepts a full-length IPv4 prefix", func(c *Config) { c.Addresses = ttPrefixes("198.18.0.1/32") }, false, ""},
 		{"accepts a full-length IPv6 prefix", func(c *Config) { c.Addresses = ttPrefixes("fd00::1/128") }, false, ""},
+		{"rejects an invalid include prefix", func(c *Config) { c.Include = []netip.Prefix{{}} }, true, "include"},
 		{"rejects MTU 1279", func(c *Config) { c.MTU = 1279 }, true, ""},
 		{"rejects MTU 65536", func(c *Config) { c.MTU = 65536 }, true, ""},
 		{"accepts MTU 1280 with an unmasked bypass entry", func(c *Config) {
