@@ -2,9 +2,6 @@ package tun
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/subtle"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -15,8 +12,10 @@ import (
 
 	"github.com/wzshiming/elevate"
 
+	"github.com/wzshiming/tun/internal/frame"
 	"github.com/wzshiming/tun/internal/hook"
 	"github.com/wzshiming/tun/internal/relay"
+	"github.com/wzshiming/tun/internal/token"
 )
 
 // relayConnectTimeout bounds the wait for the helper to connect once it is launched, and then for its reply.
@@ -31,15 +30,6 @@ const helperTokenTimeout = 10 * time.Second
 // helperDeadline bounds each exchange between the tun-helper and its parent.
 const helperDeadline = 10 * time.Second
 
-// newToken returns 32 random bytes in hex, which the helper sends first to prove this process launched it.
-func newToken() (string, error) {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(b), nil
-}
-
 // helperAddr parses the address a tun-helper dials, which must be a loopback address and port.
 func helperAddr(s string) (netip.AddrPort, error) {
 	ap, err := netip.ParseAddrPort(s)
@@ -52,30 +42,6 @@ func helperAddr(s string) (netip.AddrPort, error) {
 	return ap, nil
 }
 
-// acceptHelper sends to found each connection to ln that presents token within tokenTimeout, until ln closes; once done closes, late ones are closed instead.
-func acceptHelper(ln net.Listener, token string, tokenTimeout time.Duration, found chan<- net.Conn, done <-chan struct{}) {
-	for {
-		conn, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		go func() {
-			got := make([]byte, len(token))
-			conn.SetReadDeadline(time.Now().Add(tokenTimeout))
-			if _, err := io.ReadFull(conn, got); err != nil || subtle.ConstantTimeCompare(got, []byte(token)) != 1 {
-				conn.Close()
-				return
-			}
-			conn.SetReadDeadline(time.Time{})
-			select {
-			case found <- conn:
-			case <-done:
-				conn.Close()
-			}
-		}()
-	}
-}
-
 // openViaRelay launches exe's tun-helper and returns a Device relaying the packets of the TUN the helper opens.
 // hook.Launch may block on a prompt that cannot be cancelled, so ctx ends the wait without it.
 func openViaRelay(ctx context.Context, cfg Config, exe string) (*Device, error) {
@@ -84,7 +50,7 @@ func openViaRelay(ctx context.Context, cfg Config, exe string) (*Device, error) 
 		return nil, err
 	}
 	defer ln.Close()
-	token, err := newToken()
+	tok, err := token.New()
 	if err != nil {
 		return nil, err
 	}
@@ -93,13 +59,14 @@ func openViaRelay(ctx context.Context, cfg Config, exe string) (*Device, error) 
 	done := make(chan struct{})
 	defer close(done)
 	found := make(chan net.Conn)
-	go acceptHelper(ln, token, helperTokenTimeout, found, done)
+	// The helper sends the token first to prove this process launched it.
+	go token.Accept(ln, tok, helperTokenTimeout, found, done)
 
 	launched := make(chan error, 1)
 	exited := make(chan error, 1)
 	go func() {
 		// Wait must report the helper's real exit, which Close waits for, so the launch outlives ctx.
-		proc, err := launch(context.WithoutCancel(ctx), exe, []string{HelperCommand, ln.Addr().String(), token})
+		proc, err := launch(context.WithoutCancel(ctx), exe, []string{HelperCommand, ln.Addr().String(), tok})
 		launched <- err
 		if err != nil {
 			return
@@ -137,9 +104,9 @@ func openViaRelay(ctx context.Context, cfg Config, exe string) (*Device, error) 
 
 	var rep reply
 	conn.SetDeadline(time.Now().Add(relayConnectTimeout))
-	err = writeFrame(conn, cfg)
+	err = frame.Write(conn, cfg)
 	if err == nil {
-		err = readFrame(conn, &rep)
+		err = frame.Read(conn, &rep)
 	}
 	if err == nil && rep.Error != "" {
 		err = errors.New(rep.Error)
@@ -155,10 +122,10 @@ func openViaRelay(ctx context.Context, cfg Config, exe string) (*Device, error) 
 }
 
 // serveHelper is the tun-helper side of openViaRelay: it opens the requested TUN with open and relays its packets over conn until either ends.
-func serveHelper(conn net.Conn, token string, open func(context.Context, Config) (*Device, error)) int {
+func serveHelper(conn net.Conn, tok string, open func(context.Context, Config) (*Device, error)) int {
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(helperDeadline))
-	if _, err := io.WriteString(conn, token); err != nil {
+	if _, err := io.WriteString(conn, tok); err != nil {
 		fmt.Fprintln(os.Stderr, "tun-helper: send token:", err)
 		return 1
 	}
@@ -167,7 +134,7 @@ func serveHelper(conn net.Conn, token string, open func(context.Context, Config)
 		return 1
 	}
 	defer dev.Close()
-	if err := writeFrame(conn, reply{Name: dev.Interface, Warnings: dev.Warnings}); err != nil {
+	if err := frame.Write(conn, reply{Name: dev.Interface, Warnings: dev.Warnings}); err != nil {
 		fmt.Fprintln(os.Stderr, "tun-helper: send reply:", err)
 		return 1
 	}

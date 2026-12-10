@@ -1,10 +1,9 @@
 //go:build darwin || linux
 
-package tun
+package frame
 
 import (
 	"bytes"
-	"errors"
 	"io"
 	"net"
 	"os"
@@ -12,13 +11,14 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func sendReply(conn *net.UnixConn, rep reply, f *os.File) error {
-	var frame bytes.Buffer
-	if err := writeFrame(&frame, rep); err != nil {
+// WriteFile writes v's frame to conn with f's descriptor attached, or without one when f is nil.
+func WriteFile(conn *net.UnixConn, v any, f *os.File) error {
+	b, err := Append(nil, v)
+	if err != nil {
 		return err
 	}
 	if f == nil {
-		_, err := conn.Write(frame.Bytes())
+		_, err := conn.Write(b)
 		return err
 	}
 	rc, err := f.SyscallConn()
@@ -28,17 +28,19 @@ func sendReply(conn *net.UnixConn, rep reply, f *os.File) error {
 	var n int
 	// Unlike f.Fd, Control keeps the descriptor non-blocking, a flag the receiver shares.
 	if cerr := rc.Control(func(fd uintptr) {
-		n, _, err = conn.WriteMsgUnix(frame.Bytes(), unix.UnixRights(int(fd)), nil)
+		n, _, err = conn.WriteMsgUnix(b, unix.UnixRights(int(fd)), nil)
 	}); cerr != nil {
 		return cerr
 	}
-	if err == nil && n < frame.Len() {
-		_, err = conn.Write(frame.Bytes()[n:])
+	if err == nil && n < len(b) {
+		_, err = conn.Write(b[n:])
 	}
 	return err
 }
 
-func recvReply(conn *net.UnixConn) (reply, *os.File, error) {
+// ReadFile reads a frame from conn into v and returns the descriptor that came with it, close-on-exec, or nil when none did.
+// It closes any descriptor received when it fails, and every one after the first.
+func ReadFile(conn *net.UnixConn, v any) (*os.File, error) {
 	buf := make([]byte, 4096)
 	oob := make([]byte, unix.CmsgSpace(4))
 	n, oobn, _, _, err := conn.ReadMsgUnix(buf, oob)
@@ -63,18 +65,14 @@ func recvReply(conn *net.UnixConn) (reply, *os.File, error) {
 	if err == nil {
 		err = perr
 	}
-	var rep reply
 	if err == nil {
-		err = readFrame(io.MultiReader(bytes.NewReader(buf[:n]), conn), &rep)
-	}
-	if err == nil && rep.Error != "" {
-		err = errors.New(rep.Error)
+		err = Read(io.MultiReader(bytes.NewReader(buf[:n]), conn), v)
 	}
 	if err != nil {
 		if f != nil {
 			f.Close()
 		}
-		return reply{}, nil, err
+		return nil, err
 	}
-	return rep, f, nil
+	return f, nil
 }

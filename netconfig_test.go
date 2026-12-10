@@ -35,15 +35,15 @@ func ttWinLocalFamily(v6 bool) string {
 	return "v4"
 }
 
-func (f *ttWinLocalFake) setInterface(v6 bool, mtu int) error {
+func (f *ttWinLocalFake) SetInterface(v6 bool, mtu int) error {
 	return f.do(fmt.Sprintf("setInterface %s %d", ttWinLocalFamily(v6), mtu))
 }
 
-func (f *ttWinLocalFake) setAddress(addr netip.Prefix) error {
+func (f *ttWinLocalFake) SetAddress(addr netip.Prefix) error {
 	return f.do("setAddress " + addr.String())
 }
 
-func (f *ttWinLocalFake) addRoutes(v6 bool, routes []netip.Prefix) error {
+func (f *ttWinLocalFake) AddRoutes(v6 bool, routes []netip.Prefix) error {
 	if f.routes == nil {
 		f.routes = map[bool][]netip.Prefix{}
 	}

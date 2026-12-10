@@ -9,13 +9,13 @@ import (
 	"slices"
 )
 
-// netConfigurer configures a TUN through the system's API instead of commands, one address family at a time.
+// netConfigurer configures a TUN through the system's API instead of commands, one address family at a time, as ipconfig.LUID does.
 type netConfigurer interface {
-	// setInterface sets the family's MTU and metric 0, and turns off router discovery and duplicate address detection.
-	setInterface(v6 bool, mtu int) error
-	setAddress(addr netip.Prefix) error
-	// addRoutes routes each destination on-link into the TUN with metric 0.
-	addRoutes(v6 bool, routes []netip.Prefix) error
+	// SetInterface sets the family's MTU and metric 0, and turns off router discovery and duplicate address detection.
+	SetInterface(v6 bool, mtu int) error
+	SetAddress(addr netip.Prefix) error
+	// AddRoutes routes each destination on-link into the TUN with metric 0.
+	AddRoutes(v6 bool, routes []netip.Prefix) error
 }
 
 // configureVia configures each family of cfg that has an address, IPv4 first; an IPv6 failure only warns when IPv4 is configured.
@@ -32,9 +32,9 @@ func configureVia(ctx context.Context, cfg Config, c netConfigurer) (warnings []
 			name string
 			do   func() error
 		}{
-			{"set interface", func() error { return c.setInterface(v6, cfg.MTU) }},
-			{"set address " + addr.String(), func() error { return c.setAddress(addr) }},
-			{fmt.Sprintf("add %d routes", len(routes)), func() error { return c.addRoutes(v6, routes) }},
+			{"set interface", func() error { return c.SetInterface(v6, cfg.MTU) }},
+			{"set address " + addr.String(), func() error { return c.SetAddress(addr) }},
+			{fmt.Sprintf("add %d routes", len(routes)), func() error { return c.AddRoutes(v6, routes) }},
 		}
 		family := "ipv4"
 		if v6 {

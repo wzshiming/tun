@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/wzshiming/tun/internal/frame"
 	"github.com/wzshiming/tun/internal/hook"
 )
 
@@ -37,7 +38,7 @@ func Helper(args []string) int {
 	if dev == nil {
 		return 1
 	}
-	if err := sendReply(conn, reply{Name: dev.Interface, Warnings: dev.Warnings}, dev.File()); err != nil {
+	if err := frame.WriteFile(conn, reply{Name: dev.Interface, Warnings: dev.Warnings}, dev.File()); err != nil {
 		dev.Close()
 		fmt.Fprintln(os.Stderr, "tun-helper: send reply:", err)
 		return 1

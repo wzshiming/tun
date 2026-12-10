@@ -15,7 +15,9 @@ import (
 	"github.com/wzshiming/elevate"
 	wgtun "golang.zx2c4.com/wireguard/tun"
 
+	"github.com/wzshiming/tun/internal/frame"
 	"github.com/wzshiming/tun/internal/hook"
+	"github.com/wzshiming/tun/internal/peercred"
 )
 
 var createTUN = func(name string, mtu int) (wgtun.Device, error) { return wgtun.CreateTUN(name, mtu) }
@@ -102,7 +104,7 @@ func Open(ctx context.Context, cfg Config) (*Device, error) {
 		return nil, fmt.Errorf("tun: waiting for the tun helper: %w", err)
 	}
 
-	uid, err := peerUID(conn)
+	uid, err := peercred.UID(conn)
 	if err == nil && uid != 0 {
 		err = fmt.Errorf("peer runs as uid %d, not root", uid)
 	}
@@ -110,8 +112,15 @@ func Open(ctx context.Context, cfg Config) (*Device, error) {
 	var f *os.File
 	if err == nil {
 		conn.SetDeadline(time.Now().Add(relayConnectTimeout))
-		if err = writeFrame(conn, cfg); err == nil {
-			rep, f, err = recvReply(conn)
+		if err = frame.Write(conn, cfg); err == nil {
+			f, err = frame.ReadFile(conn, &rep)
+		}
+		if err == nil && rep.Error != "" {
+			err = errors.New(rep.Error)
+		}
+		if err != nil && f != nil {
+			f.Close()
+			f = nil
 		}
 	}
 	// The helper exits on reading EOF.
