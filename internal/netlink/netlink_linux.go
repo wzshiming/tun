@@ -4,6 +4,7 @@
 package netlink
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -174,7 +175,8 @@ func request(typ uint16, flags uint16, body []byte) ([]syscall.NetlinkMessage, e
 		if err != nil {
 			return nil, os.NewSyscallError("recvfrom", err)
 		}
-		msgs, err := syscall.ParseNetlinkMessage(buf[:nr])
+		// The messages keep slices of what they were parsed from, which the next receive into buf would overwrite.
+		msgs, err := syscall.ParseNetlinkMessage(bytes.Clone(buf[:nr]))
 		if err != nil {
 			return nil, fmt.Errorf("netlink: %w", err)
 		}
