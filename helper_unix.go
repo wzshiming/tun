@@ -14,10 +14,14 @@ import (
 	"github.com/wzshiming/tun/internal/hook"
 )
 
-// Helper runs the HelperCommand subcommand that Open launches as root.
+// helperClean is the argument after the socket that has the helper do what Clean does rather than open a TUN.
+const helperClean = "clean"
+
+// Helper runs the HelperCommand subcommand that Open and Clean launch as root.
 func Helper(args []string) int {
-	if len(args) != 1 || !filepath.IsAbs(args[0]) {
-		fmt.Fprintln(os.Stderr, "usage: "+HelperCommand+" <absolute unix socket path>")
+	clean := len(args) == 2 && args[1] == helperClean
+	if len(args) != 1 && !clean || !filepath.IsAbs(args[0]) {
+		fmt.Fprintln(os.Stderr, "usage: "+HelperCommand+" <absolute unix socket path> ["+helperClean+"]")
 		return 2
 	}
 	if !hook.IsElevated() {
@@ -34,6 +38,9 @@ func Helper(args []string) int {
 	conn := c.(*net.UnixConn)
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(helperDeadline))
+	if clean {
+		return cleanRequested(conn, unconfigure)
+	}
 	dev := openRequested(conn, openLocal)
 	if dev == nil {
 		return 1
@@ -56,5 +63,30 @@ func Helper(args []string) int {
 		}
 	}()
 	io.Copy(io.Discard, conn)
+	return 0
+}
+
+// cleanRequested removes what the TUN of the Config conn requests left behind, replies with the outcome and returns the helper's exit code.
+func cleanRequested(conn net.Conn, unconfigure func(Config, int) error) int {
+	var cfg Config
+	if err := frame.Read(conn, &cfg); err != nil {
+		fmt.Fprintln(os.Stderr, "tun-helper: read request:", err)
+		return 1
+	}
+	err := validate(cfg)
+	if err == nil {
+		// No interface has index 0, so every TUN still up keeps its rules.
+		err = unconfigure(cfg, 0)
+	}
+	conn.SetDeadline(time.Now().Add(helperDeadline))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "tun-helper:", err)
+		frame.Write(conn, reply{Error: err.Error()})
+		return 1
+	}
+	if err := frame.Write(conn, reply{}); err != nil {
+		fmt.Fprintln(os.Stderr, "tun-helper: send reply:", err)
+		return 1
+	}
 	return 0
 }

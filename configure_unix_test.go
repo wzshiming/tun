@@ -17,8 +17,8 @@ import (
 // ttTools point at paths that do not exist, so even a stray exec cannot change the host.
 var ttTools = tools{ifconfig: "/tt/sbin/ifconfig", route: "/tt/sbin/route"}
 
-// ttErrFileExists is the failure a recorded command returns; "File exists" gets no special case outside the scoped default route.
-var ttErrFileExists = errors.New("exit status 2: RTNETLINK answers: File exists")
+// errFileExists is the failure a recorded command returns; "File exists" gets no special case outside the scoped default route.
+var errFileExists = errors.New("exit status 2: RTNETLINK answers: File exists")
 
 // ttRecorder is a runFunc that records every argv; it fails the one equal to fail and each one errs keys by its joined argv.
 type ttRecorder struct {
@@ -36,7 +36,7 @@ func (r *ttRecorder) run(_ context.Context, argv []string) error {
 		return err
 	}
 	if r.fail != nil && slices.Equal(argv, r.fail) {
-		return ttErrFileExists
+		return errFileExists
 	}
 	return nil
 }
@@ -177,8 +177,8 @@ func TestConfigureStopsAtFailingIPv4Step(t *testing.T) {
 		t.Run("IPv4 "+tc.name, func(t *testing.T) {
 			rec := &ttRecorder{fail: want[tc.fail].argv}
 			_, err := configure(t.Context(), ttTools, ttIfName, cfg, rec.run)
-			if err == nil || !strings.Contains(err.Error(), ttErrFileExists.Error()) {
-				t.Errorf("configure = %v, want the failing step's error %q", err, ttErrFileExists)
+			if err == nil || !strings.Contains(err.Error(), errFileExists.Error()) {
+				t.Errorf("configure = %v, want the failing step's error %q", err, errFileExists)
 			}
 			ttCheckArgvs(t, rec.recorded(), ttArgvs(want[:tc.fail+1]))
 		})
@@ -195,7 +195,7 @@ func TestConfigureWarnsAndSkipsIPv6AfterIPv6AddressFailure(t *testing.T) {
 	if err != nil {
 		t.Errorf("configure = %v, want nil: an IPv6 failure only warns while IPv4 is configured", err)
 	}
-	wantWarning := "ipv6: " + strings.Join(failing.argv, " ") + ": " + ttErrFileExists.Error()
+	wantWarning := "ipv6: " + strings.Join(failing.argv, " ") + ": " + errFileExists.Error()
 	if !slices.Equal(warnings, []string{wantWarning}) {
 		t.Errorf("warnings = %q, want [%q]", warnings, wantWarning)
 	}
@@ -215,8 +215,8 @@ func TestConfigureFailsOnIPv6FailureWithoutIPv4(t *testing.T) {
 	want := ttWantSteps(t, cfg)
 	rec := &ttRecorder{fail: want[0].argv}
 	_, err := configure(t.Context(), ttTools, ttIfName, cfg, rec.run)
-	if err == nil || !strings.Contains(err.Error(), ttErrFileExists.Error()) {
-		t.Errorf("configure = %v, want the IPv6 step's error %q with no IPv4 address configured", err, ttErrFileExists)
+	if err == nil || !strings.Contains(err.Error(), errFileExists.Error()) {
+		t.Errorf("configure = %v, want the IPv6 step's error %q with no IPv4 address configured", err, errFileExists)
 	}
 	ttCheckArgvs(t, rec.recorded(), ttArgvs(want[:1]))
 }

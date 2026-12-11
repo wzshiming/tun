@@ -26,6 +26,7 @@ func (g *gateway) forwardTCP(r *tcp.ForwarderRequest) {
 			ep, e := r.CreateEndpoint(&wq)
 			if e != nil {
 				r.Complete(true)
+				g.logf("%s -> tcp %s: failed to accept: %s", addrPort(id.RemoteAddress, id.RemotePort), addrPort(id.LocalAddress, id.LocalPort), e)
 				return nil, fmt.Errorf("stack: accept tcp: %s", e)
 			}
 			r.Complete(false)

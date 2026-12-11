@@ -8,7 +8,9 @@ import (
 )
 
 // Launch starts a helper behind the system's administrator prompt.
-var Launch func(ctx context.Context, exe string, args []string) (elevate.Proc, error) = elevate.Launch
+var Launch = func(ctx context.Context, exe string, args []string) (elevate.Proc, error) {
+	return elevate.Launch(ctx, exe, args)
+}
 
 // IsElevated reports whether the process already has administrator privileges.
 var IsElevated func() bool = elevate.IsElevated

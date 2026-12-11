@@ -22,14 +22,14 @@ import (
 
 	"github.com/wzshiming/elevate"
 
+	"github.com/wzshiming/netflow"
+	"github.com/wzshiming/netflow/handler/dns"
+	"github.com/wzshiming/netflow/handler/icmp"
+	"github.com/wzshiming/netflow/handler/tcp"
+	"github.com/wzshiming/netflow/handler/udp"
 	"github.com/wzshiming/tun"
-	"github.com/wzshiming/tun/flow"
 	"github.com/wzshiming/tun/routes"
 	"github.com/wzshiming/tun/stack"
-	"github.com/wzshiming/tun/stack/dns"
-	"github.com/wzshiming/tun/stack/icmp"
-	"github.com/wzshiming/tun/stack/tcp"
-	"github.com/wzshiming/tun/stack/udp"
 )
 
 // ttDNSQuery is a DNS query for the A record of example.com.
@@ -112,15 +112,12 @@ func ttOpen(t *testing.T, ctx context.Context, cfg tun.Config) *tun.Device {
 
 // ttServeDev runs stack.Serve on dev until ctx ends, relaying TCP, DNS and, full cone, UDP to ttUDPEchoTarget's TEST-NET-2 prefix through dialer, and answering the ICMP echo to cfg's addresses and what ttHandleServed mounts; the channel receives its result.
 func ttServeDev(ctx context.Context, dev *tun.Device, cfg tun.Config, dialer *ttDialRecorder) <-chan error {
-	mux := flow.NewMux()
-	mux.Handle("tcp", "", &tcp.Handler{Dialer: dialer})
-	mirror := &dns.Handler{Dialer: dialer}
-	queries := flow.NewListener()
-	mux.Handle("udp", ":53", queries)
-	mux.Handle("tcp", ":53", queries)
-	go mirror.Serve(queries)
-	context.AfterFunc(ctx, func() { queries.Close() })
-	mux.Handle("udp", "198.51.100.0/24", &udp.Handler{Dialer: dialer, ListenConfig: dialer})
+	mux := netflow.NewServeMux()
+	mux.Handle("tcp", "", &tcp.Handler{DialContext: dialer.DialContext})
+	mirror := &dns.Handler{DialContext: dialer.DialContext}
+	mux.Handle("udp", ":53", mirror)
+	mux.Handle("tcp", ":53", mirror)
+	mux.Handle("udp", "198.51.100.0/24", &udp.Handler{DialContext: dialer.DialContext, ListenPacket: dialer.ListenPacket})
 	for _, address := range cfg.Addresses {
 		mux.Handle("icmp", address.Addr().String(), icmp.Echo{})
 	}
@@ -158,7 +155,7 @@ type ttDial struct{ network, address, client string }
 
 // ttDialRecorder records Serve's dials; with redirect set it connects them to local fakes instead of base.
 type ttDialRecorder struct {
-	base flow.Dialer
+	base netflow.Dialer
 	// redirect maps destinations to the loopback addresses standing in for them; any other port 53 goes to dns.
 	redirect map[string]string
 	dns      string
@@ -171,7 +168,7 @@ type ttDialRecorder struct {
 
 func (r *ttDialRecorder) DialContext(ctx context.Context, network, address string) (conn net.Conn, err error) {
 	dial := ttDial{network: network, address: address}
-	if client := flow.ClientAddr(ctx); client != nil {
+	if client := netflow.ClientAddr(ctx); client != nil {
 		dial.client = client.String()
 	}
 	r.mu.Lock()
@@ -208,7 +205,7 @@ func (r *ttDialRecorder) ListenPacket(ctx context.Context, network, address stri
 		return nil, err
 	}
 	s := &ttConeSocket{PacketConn: pc, rec: r, toStandIn: make(map[string]string), fromStandIn: make(map[string]netip.AddrPort)}
-	if client := flow.ClientAddr(ctx); client != nil {
+	if client := netflow.ClientAddr(ctx); client != nil {
 		s.client = client.String()
 	}
 	for dest, standIn := range r.redirect {

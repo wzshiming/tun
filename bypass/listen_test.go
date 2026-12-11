@@ -3,6 +3,7 @@ package bypass
 import (
 	"errors"
 	"fmt"
+	"github.com/wzshiming/netflow/defaultroute"
 	"os"
 	"path/filepath"
 	"slices"
@@ -148,13 +149,13 @@ func TestNewListenConfigControlBindsNoUnixSocket(t *testing.T) {
 }
 
 func TestNewListenConfigListenPacketFailsWithoutDefaultRoute(t *testing.T) {
-	l, b := &ttLookup{err: fmt.Errorf("tt: %w", ErrNoDefaultRoute)}, &ttBinder{}
+	l, b := &ttLookup{err: fmt.Errorf("tt: %w", defaultroute.ErrNoDefaultRoute)}, &ttBinder{}
 	conn, err := newListenConfig(l.lookup, b.bind, ttNow, &ttChanges{}).ListenPacket(t.Context(), "udp4", "127.0.0.1:0")
 	if err == nil {
 		conn.Close()
 	}
-	if !errors.Is(err, ErrNoDefaultRoute) {
-		t.Errorf("ListenPacket error = %v, want ErrNoDefaultRoute", err)
+	if !errors.Is(err, defaultroute.ErrNoDefaultRoute) {
+		t.Errorf("ListenPacket error = %v, want defaultroute.ErrNoDefaultRoute", err)
 	}
 	if len(b.calls) != 0 {
 		t.Errorf("bind calls = %d after a failed lookup, want 0", len(b.calls))
@@ -162,10 +163,10 @@ func TestNewListenConfigListenPacketFailsWithoutDefaultRoute(t *testing.T) {
 }
 
 func TestNewListenConfigControlInvalidatesCacheAfterBindError(t *testing.T) {
-	l, b := &ttLookup{}, &ttBinder{err: ttErrBind}
+	l, b := &ttLookup{}, &ttBinder{err: errBind}
 	control := ttListenControl(t, l, b)
-	if err := control("udp4", ":0", &ttRawConn{}); !errors.Is(err, ttErrBind) {
-		t.Fatalf("Control error = %v, want %v", err, ttErrBind)
+	if err := control("udp4", ":0", &ttRawConn{}); !errors.Is(err, errBind) {
+		t.Fatalf("Control error = %v, want %v", err, errBind)
 	}
 	b.err = nil
 	if err := control("udp4", ":0", &ttRawConn{}); err != nil {

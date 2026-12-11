@@ -1,18 +1,16 @@
-// Package bypass keeps a TUN consumer's own sockets off the TUN by binding them to the physical default-route interface.
+// Package bypass keeps a TUN consumer's own sockets off the TUN by binding them to the physical default-route interface, which package defaultroute of netflow tells.
 package bypass
 
 import (
-	"errors"
 	"fmt"
 	"net"
 	"net/netip"
 	"sync"
 	"syscall"
 	"time"
-)
 
-// ErrNoDefaultRoute reports that no interface holds the family's default route.
-var ErrNoDefaultRoute = errors.New("bypass: no default route")
+	"github.com/wzshiming/netflow/defaultroute"
+)
 
 type boundIface struct {
 	Index int
@@ -23,16 +21,26 @@ type lookupFunc func(ipv6 bool) (boundIface, error)
 
 type bindFunc func(c syscall.RawConn, iface boundIface, ipv6 bool) error
 
+// changeSource tells the default-route cache when its entries may be stale.
+type changeSource interface {
+	// generation returns a number that grows with each route or interface change, and whether changes are being watched at all.
+	generation() (gen uint64, watching bool)
+}
+
+// routeChanges is the changeSource of the machine: the changes package defaultroute hears of, which it starts watching at the first generation asked for.
+type routeChanges struct{}
+
+func (routeChanges) generation() (uint64, bool) { return defaultroute.Generation() }
+
 // NewDialer returns a dialer that binds sockets for destinations in capture to the default-route interface current at dial time.
-// It looks the interface up again as soon as the OS announces a route or interface change, see Watch, and at least once a
+// It looks the interface up again as soon as the OS announces a route or interface change, see defaultroute.Watch, and at least once a
 // minute; where route changes cannot be watched, at least once a second.
 func NewDialer(capture []netip.Prefix) *net.Dialer {
 	// Platforms without interface binding leave bindDefault nil.
 	if bindDefault == nil {
 		return &net.Dialer{}
 	}
-	events.start()
-	return newDialer(capture, lookupDefault, bindDefault, time.Now, events)
+	return newDialer(capture, lookupDefault, bindDefault, time.Now, routeChanges{})
 }
 
 func newDialer(capture []netip.Prefix, lookup lookupFunc, bind bindFunc, now func() time.Time, changes changeSource) *net.Dialer {
@@ -54,17 +62,16 @@ func newDialer(capture []netip.Prefix, lookup lookupFunc, bind bindFunc, now fun
 // NewListenConfig returns a listen config that binds every IP socket to the default-route interface of its family;
 // Unix sockets are left unbound. Listen on "udp4"/"udp6" (or "tcp4"/"tcp6") or on a literal IP address to pick the family.
 // A bare "udp" or "tcp" with a wildcard or host-name address takes the family net chooses, usually IPv6 on a dual-stack
-// host, so it binds to the IPv6 default interface and fails with ErrNoDefaultRoute on a host routing only IPv4.
+// host, so it binds to the IPv6 default interface and fails with defaultroute.ErrNoDefaultRoute on a host routing only IPv4.
 // Any family without a default route fails the same way.
 // The interface is fixed when the socket is created: a later default-route change does not move the socket, so a caller
-// that wants sockets to follow it closes them on a Change from Watch. New sockets follow it as NewDialer's do.
+// that wants sockets to follow it closes them on a Change from defaultroute.Watch. New sockets follow it as NewDialer's do.
 // An empty capture, or a platform that cannot bind, yields a zero-value ListenConfig.
 func NewListenConfig(capture []netip.Prefix) *net.ListenConfig {
 	if len(capture) == 0 || bindDefault == nil {
 		return &net.ListenConfig{}
 	}
-	events.start()
-	return newListenConfig(lookupDefault, bindDefault, time.Now, events)
+	return newListenConfig(lookupDefault, bindDefault, time.Now, routeChanges{})
 }
 
 func newListenConfig(lookup lookupFunc, bind bindFunc, now func() time.Time, changes changeSource) *net.ListenConfig {
@@ -131,7 +138,11 @@ func (b *defaultBinder) bindSocket(c syscall.RawConn, ipv6 bool) error {
 }
 
 func lookupDefault(ipv6 bool) (boundIface, error) {
-	iface, err := DefaultInterface(ipv6)
+	network := "ip4"
+	if ipv6 {
+		network = "ip6"
+	}
+	iface, err := defaultroute.Interface(network)
 	if err != nil {
 		return boundIface{}, err
 	}

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wzshiming/tun/flow"
+	"github.com/wzshiming/netflow"
 )
 
 // shutdownReabortEvery sets Serve's re-abort interval and per-round hook until the test ends; call it before starting Serve.
@@ -22,8 +22,8 @@ func TestServeKeepsAbortingEndpointsWhileServeFlowIsOutstanding(t *testing.T) {
 	shutdownReabortEvery(t, 5*time.Millisecond, func() { rounds.Add(1) })
 	accepted := make(chan struct{}, 1)
 	// The handler ignores ctx and outlives the cancel until two re-abort rounds ran, or 2s passed.
-	env := testServeMux(t, func(m *flow.Mux) {
-		m.Handle("tcp", "", flow.HandlerFunc(func(_ context.Context, f flow.Flow) {
+	env := testServeMux(t, func(m *netflow.ServeMux) {
+		m.Handle("tcp", "", netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
 			if _, err := f.Accept(); err != nil {
 				return
 			}
@@ -47,8 +47,8 @@ func TestServeKeepsAbortingEndpointsWhileServeFlowIsOutstanding(t *testing.T) {
 }
 
 func TestServeCancelWithoutFlowsReturnsWithin100ms(t *testing.T) {
-	env := testServeMux(t, func(m *flow.Mux) {
-		m.Handle("tcp", "", flow.HandlerFunc(func(context.Context, flow.Flow) {}))
+	env := testServeMux(t, func(m *netflow.ServeMux) {
+		m.Handle("tcp", "", netflow.HandlerFunc(func(context.Context, netflow.Flow) {}))
 	})
 	start := time.Now()
 	env.cancel()

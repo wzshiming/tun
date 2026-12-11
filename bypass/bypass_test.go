@@ -12,8 +12,8 @@ import (
 
 var (
 	ttT0         = time.Date(2026, time.October, 30, 12, 0, 0, 0, time.UTC)
-	ttErrLookup  = errors.New("tt: lookup failed")
-	ttErrBind    = errors.New("tt: bind failed")
+	errLookup    = errors.New("tt: lookup failed")
+	errBind      = errors.New("tt: bind failed")
 	ttCaptureAll = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")}
 	ttCaptureLab = []netip.Prefix{netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("2001:db8::/32")}
 )
@@ -158,10 +158,10 @@ func TestRouteCacheLooksUpAgainAfterTTL(t *testing.T) {
 
 func TestRouteCacheCachesLookupErrorForTTL(t *testing.T) {
 	var cache routeCache
-	l := &ttLookup{err: ttErrLookup}
+	l := &ttLookup{err: errLookup}
 	for _, at := range []time.Duration{0, ttWithinTTL} {
-		if _, err := cache.get(false, ttT0.Add(at), 0, false, l.lookup); !errors.Is(err, ttErrLookup) {
-			t.Fatalf("get at +%v error = %v, want %v", at, err, ttErrLookup)
+		if _, err := cache.get(false, ttT0.Add(at), 0, false, l.lookup); !errors.Is(err, errLookup) {
+			t.Fatalf("get at +%v error = %v, want %v", at, err, errLookup)
 		}
 	}
 	if len(l.families) != 1 {
@@ -275,9 +275,9 @@ func TestNewDialerControlLeavesUncapturedDestinationUnbound(t *testing.T) {
 }
 
 func TestNewDialerControlReturnsLookupError(t *testing.T) {
-	l, b := &ttLookup{err: ttErrLookup}, &ttBinder{}
-	if err := ttControl(t, l, b)("tcp4", "198.18.5.5:80", &ttRawConn{}); !errors.Is(err, ttErrLookup) {
-		t.Errorf("Control error = %v, want %v: a captured dial without a default route must fail", err, ttErrLookup)
+	l, b := &ttLookup{err: errLookup}, &ttBinder{}
+	if err := ttControl(t, l, b)("tcp4", "198.18.5.5:80", &ttRawConn{}); !errors.Is(err, errLookup) {
+		t.Errorf("Control error = %v, want %v: a captured dial without a default route must fail", err, errLookup)
 	}
 	if len(b.calls) != 0 {
 		t.Errorf("bind calls = %d after a failed lookup, want 0", len(b.calls))
@@ -285,9 +285,9 @@ func TestNewDialerControlReturnsLookupError(t *testing.T) {
 }
 
 func TestNewDialerControlReturnsBindError(t *testing.T) {
-	l, b := &ttLookup{}, &ttBinder{err: ttErrBind}
-	if err := ttControl(t, l, b)("tcp4", "198.18.5.5:80", &ttRawConn{}); !errors.Is(err, ttErrBind) {
-		t.Errorf("Control error = %v, want %v", err, ttErrBind)
+	l, b := &ttLookup{}, &ttBinder{err: errBind}
+	if err := ttControl(t, l, b)("tcp4", "198.18.5.5:80", &ttRawConn{}); !errors.Is(err, errBind) {
+		t.Errorf("Control error = %v, want %v", err, errBind)
 	}
 }
 
@@ -305,7 +305,7 @@ func TestNewDialerControlReusesCachedLookup(t *testing.T) {
 }
 
 func TestNewDialerControlInvalidatesCacheAfterBindError(t *testing.T) {
-	l, b := &ttLookup{}, &ttBinder{err: ttErrBind}
+	l, b := &ttLookup{}, &ttBinder{err: errBind}
 	control := ttControl(t, l, b)
 	failed, retried := &ttRawConn{}, &ttRawConn{}
 	_ = control("tcp4", "198.18.5.5:80", failed)

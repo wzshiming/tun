@@ -51,7 +51,7 @@ func (f *ttWinLocalFake) AddRoutes(v6 bool, routes []netip.Prefix) error {
 	return f.do("addRoutes " + ttWinLocalFamily(v6))
 }
 
-var ttWinLocalBoom = errors.New("boom")
+var errWinLocalBoom = errors.New("boom")
 
 func TestConfigureViaConfiguresEachFamilyInterfaceThenAddressThenRoutes(t *testing.T) {
 	cfg := ttDefaultConfig()
@@ -87,7 +87,7 @@ func TestConfigureViaSkipsAFamilyWithoutAddress(t *testing.T) {
 }
 
 func TestConfigureViaWarnsAndSkipsIPv6WhenIPv4IsConfigured(t *testing.T) {
-	f := &ttWinLocalFake{fail: map[string]error{"setAddress fd00:6a77:7761::1/64": ttWinLocalBoom}}
+	f := &ttWinLocalFake{fail: map[string]error{"setAddress fd00:6a77:7761::1/64": errWinLocalBoom}}
 	warnings, err := configureVia(t.Context(), ttDefaultConfig(), f)
 	if err != nil {
 		t.Fatalf("configureVia: %v, want an IPv6 failure to only warn", err)
@@ -103,18 +103,18 @@ func TestConfigureViaWarnsAndSkipsIPv6WhenIPv4IsConfigured(t *testing.T) {
 func TestConfigureViaFailsOnIPv6WithoutIPv4(t *testing.T) {
 	cfg := ttDefaultConfig()
 	cfg.Addresses = ttPrefixes("fd00:6a77:7761::1/64")
-	f := &ttWinLocalFake{fail: map[string]error{"addRoutes v6": ttWinLocalBoom}}
+	f := &ttWinLocalFake{fail: map[string]error{"addRoutes v6": errWinLocalBoom}}
 	warnings, err := configureVia(t.Context(), cfg, f)
-	if !errors.Is(err, ttWinLocalBoom) || !strings.Contains(err.Error(), "routes") {
-		t.Errorf("configureVia = %q, %v; want an error naming the routes step and wrapping %v", warnings, err, ttWinLocalBoom)
+	if !errors.Is(err, errWinLocalBoom) || !strings.Contains(err.Error(), "routes") {
+		t.Errorf("configureVia = %q, %v; want an error naming the routes step and wrapping %v", warnings, err, errWinLocalBoom)
 	}
 }
 
 func TestConfigureViaFailsOnIPv4AndStops(t *testing.T) {
-	f := &ttWinLocalFake{fail: map[string]error{"setInterface v4 1500": ttWinLocalBoom}}
+	f := &ttWinLocalFake{fail: map[string]error{"setInterface v4 1500": errWinLocalBoom}}
 	_, err := configureVia(t.Context(), ttDefaultConfig(), f)
-	if !errors.Is(err, ttWinLocalBoom) || !strings.Contains(err.Error(), "ipv4: set interface") {
-		t.Errorf("configureVia = %v, want an error naming the ipv4 interface step and wrapping %v", err, ttWinLocalBoom)
+	if !errors.Is(err, errWinLocalBoom) || !strings.Contains(err.Error(), "ipv4: set interface") {
+		t.Errorf("configureVia = %v, want an error naming the ipv4 interface step and wrapping %v", err, errWinLocalBoom)
 	}
 	if want := []string{"setInterface v4 1500"}; !slices.Equal(f.calls, want) {
 		t.Errorf("calls = %q, want only %q", f.calls, want)

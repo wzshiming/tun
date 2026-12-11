@@ -8,12 +8,19 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request makes the run of the one before it moot.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   go:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -36,6 +43,27 @@ jobs:
           GOOS=freebsd GOARCH=amd64 go vet ./...
           CGO_ENABLED=0 GOOS=windows GOARCH=386 go build ./...
           GOOS=windows GOARCH=386 go vet ./...
+
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Install staticcheck
+        run: go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+      # Most of the code is built for one system alone, every system is checked.
+      - name: Staticcheck
+        run: |
+          status=0
+          for goos in linux darwin windows; do
+            echo "::group::$goos"
+            GOOS=$goos staticcheck ./... || status=1
+            echo "::endgroup::"
+          done
+          exit $status
 
   e2e:
     strategy:

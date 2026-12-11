@@ -148,6 +148,7 @@ func receive[K comparable](g *gateway, t *sessions[K], key K, d datagram, networ
 	if evicted != nil {
 		// Its handler finds the conn closed and returns, which ends the flow.
 		evicted.Close()
+		g.logf("%s -> %s %s: one session more than the %d live at once, ended the one idle longest", client, network, target, t.max)
 	}
 	c.deliver(d)
 }

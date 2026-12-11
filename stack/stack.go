@@ -1,4 +1,4 @@
-// Package stack terminates the IP packets of a TUN device in a gVisor netstack and hands the TCP connections, UDP flows and ICMP echo sessions it captures to a flow.Handler.
+// Package stack terminates the IP packets of a TUN device in a gVisor netstack and hands the TCP connections, UDP flows and ICMP echo sessions it captures to a netflow.Handler, of package github.com/wzshiming/netflow, whose packages handler/tcp, handler/udp, handler/dns and handler/icmp serve them.
 package stack
 
 import (
@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"net"
 	"net/netip"
@@ -25,7 +26,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 
-	"github.com/wzshiming/tun/flow"
+	"github.com/wzshiming/netflow"
 )
 
 const nicID tcpip.NICID = 1
@@ -51,6 +52,14 @@ type Options struct {
 	MaxTCPHandshakes int
 	// LinkQueueLen is how many packets the stack holds for the device to write; a packet beyond it is dropped. 0 means 1024.
 	LinkQueueLen int
+	// Logger reports what Serve does to a flow on its own, a TCP flow it rejects as left unanswered or a session it ends for one more, and what fails; nil reports nothing.
+	Logger *log.Logger
+}
+
+func (o Options) logf(format string, args ...any) {
+	if o.Logger != nil {
+		o.Logger.Printf(format, args...)
+	}
 }
 
 // positive returns n, or def unless n is positive.
@@ -96,7 +105,7 @@ func (o Options) keepAliveInterval() time.Duration {
 // Serve hands each TCP connection, UDP flow and ICMP echo session arriving on dev to handler until ctx ends or reading dev fails, and always closes dev.
 // A nil handler refuses every flow: TCP with a reset, UDP with ICMP port unreachable, ICMP echo with silence.
 // Before returning it closes the conns still accepted and waits for every ServeFlow to return.
-func Serve(ctx context.Context, dev wgtun.Device, handler flow.Handler, opts Options) error {
+func Serve(ctx context.Context, dev wgtun.Device, handler netflow.Handler, opts Options) error {
 	// The event goroutines of a native device block once its Events buffer is full.
 	stopEvents := make(chan struct{})
 	var drain sync.WaitGroup
@@ -109,6 +118,7 @@ func Serve(ctx context.Context, dev wgtun.Device, handler flow.Handler, opts Opt
 	g := &gateway{
 		ctx:               runCtx,
 		handler:           handler,
+		logf:              opts.logf,
 		answerTimeout:     opts.answerTimeout(),
 		keepAliveIdle:     opts.keepAliveIdle(),
 		keepAliveInterval: opts.keepAliveInterval(),
@@ -124,7 +134,7 @@ func Serve(ctx context.Context, dev wgtun.Device, handler flow.Handler, opts Opt
 	readErr := make(chan error, 1)
 	var pumps sync.WaitGroup
 	pumps.Go(func() { readErr <- readPackets(dev, ep) })
-	pumps.Go(func() { writePackets(runCtx, dev, ep) })
+	pumps.Go(func() { writePackets(runCtx, dev, ep, opts.logf) })
 	select {
 	case <-ctx.Done():
 	case err = <-readErr:
@@ -177,8 +187,10 @@ func (g *gateway) abortUntilDrained(s *stack.Stack) {
 // gateway hands the flows the stack captures to its handler and counts them so Serve can wait for them.
 type gateway struct {
 	ctx     context.Context
-	handler flow.Handler
-	s       *stack.Stack
+	handler netflow.Handler
+	// logf is Options.logf.
+	logf func(format string, args ...any)
+	s    *stack.Stack
 	// answerTimeout is Options.AnswerTimeout with its default, read once.
 	answerTimeout time.Duration
 	// keepAliveIdle and keepAliveInterval are Options.KeepAliveIdle and Options.KeepAliveInterval with their defaults, read once.
@@ -224,7 +236,11 @@ func (g *gateway) serve(f *capturedFlow) {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithCancel(ctx)
 		defer cancel()
-		timer := time.AfterFunc(f.answerTimeout, func() { f.expire(cancel) })
+		timer := time.AfterFunc(f.answerTimeout, func() {
+			if f.expire(cancel) {
+				g.logf("%s -> %s %s: rejected, left unanswered for %s", f.client, f.network, f.target, f.answerTimeout)
+			}
+		})
 		defer timer.Stop()
 	}
 	g.handler.ServeFlow(ctx, f)
@@ -235,7 +251,7 @@ var (
 	errAcceptRejected = errors.New("stack: flow already rejected")
 )
 
-// capturedFlow is a flow.Flow whose protocol supplies accept and reject, each called at most once.
+// capturedFlow is a netflow.Flow whose protocol supplies accept and reject, each called at most once.
 type capturedFlow struct {
 	network        string
 	target, client netip.AddrPort
@@ -280,15 +296,17 @@ func (f *capturedFlow) Reject() {
 	}
 }
 
-// expire rejects the flow unless an answer has begun, ending its ctx before the client learns of it.
-func (f *capturedFlow) expire(cancel context.CancelFunc) {
+// expire rejects the flow unless an answer has begun, ending its ctx before the client learns of it; it reports whether it rejected the flow.
+func (f *capturedFlow) expire(cancel context.CancelFunc) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if !f.answered {
-		f.answered = true
-		cancel()
-		f.reject()
+	if f.answered {
+		return false
 	}
+	f.answered = true
+	cancel()
+	f.reject()
+	return true
 }
 
 // end rejects the flow if unanswered and closes its accepted conn.

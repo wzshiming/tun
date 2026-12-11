@@ -50,12 +50,14 @@ func injectPacket(ep *channel.Endpoint, packet []byte) {
 
 // writePackets writes the packets the stack sends to dev, in batches of those already queued.
 // Its buffers hold a packet of the link MTU, which the stack never exceeds, rather than the 65535 bytes a device may read.
-func writePackets(ctx context.Context, dev wgtun.Device, ep *channel.Endpoint) {
+// A write that fails loses its batch, which logf reports once for the failures in a row, unless ctx ended, as the device is closed under the write then.
+func writePackets(ctx context.Context, dev wgtun.Device, ep *channel.Endpoint, logf func(format string, args ...any)) {
 	bufs := make([][]byte, dev.BatchSize())
 	for i := range bufs {
 		bufs[i] = make([]byte, offset+int(ep.MTU()))
 	}
 	batch := make([][]byte, 0, len(bufs))
+	failing := false
 	for pkt := ep.ReadContext(ctx); pkt != nil; pkt = ep.ReadContext(ctx) {
 		batch = batch[:0]
 		for pkt != nil {
@@ -74,7 +76,11 @@ func writePackets(ctx context.Context, dev wgtun.Device, ep *channel.Endpoint) {
 			pkt = ep.Read()
 		}
 		if len(batch) > 0 {
-			dev.Write(batch, offset)
+			_, err := dev.Write(batch, offset)
+			if err != nil && !failing && ctx.Err() == nil {
+				logf("failed to write %d packets to the device, which are lost: %v", len(batch), err)
+			}
+			failing = err != nil
 		}
 	}
 }

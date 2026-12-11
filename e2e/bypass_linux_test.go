@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/wzshiming/netflow/defaultroute"
 	"github.com/wzshiming/tun/bypass"
 	"github.com/wzshiming/tun/internal/hook"
 	"github.com/wzshiming/tun/internal/netlink"
@@ -19,8 +20,8 @@ import (
 
 func TestE2EBypassBindsUDPToIPv4DefaultInterface(t *testing.T) {
 	ttGate(t)
-	iface, err := bypass.DefaultInterface(false)
-	if errors.Is(err, bypass.ErrNoDefaultRoute) {
+	iface, err := defaultroute.Interface("ip4")
+	if errors.Is(err, defaultroute.ErrNoDefaultRoute) {
 		t.Skip("no IPv4 default route on this host")
 	}
 	if err != nil {
@@ -44,8 +45,8 @@ func TestE2EBypassBindsUDPToIPv4DefaultInterface(t *testing.T) {
 
 func TestE2EBypassListenConfigBindsUDPToIPv4DefaultInterface(t *testing.T) {
 	ttGate(t)
-	iface, err := bypass.DefaultInterface(false)
-	if errors.Is(err, bypass.ErrNoDefaultRoute) {
+	iface, err := defaultroute.Interface("ip4")
+	if errors.Is(err, defaultroute.ErrNoDefaultRoute) {
 		t.Skip("no IPv4 default route on this host")
 	}
 	if err != nil {
@@ -97,16 +98,18 @@ func TestE2ERootBypassFollowsPolicyRouting(t *testing.T) {
 		t.Skip("needs root")
 	}
 	families := []struct {
-		ipv6   bool
-		family byte
-		def    string
-	}{{false, unix.AF_INET, "0.0.0.0/0"}}
+		ipv6    bool
+		network string
+		family  byte
+		def     string
+	}{{false, "ip4", unix.AF_INET, "0.0.0.0/0"}}
 	if _, err := os.Stat("/proc/net/if_inet6"); err == nil {
 		families = append(families, struct {
-			ipv6   bool
-			family byte
-			def    string
-		}{true, unix.AF_INET6, "::/0"})
+			ipv6    bool
+			network string
+			family  byte
+			def     string
+		}{true, "ip6", unix.AF_INET6, "::/0"})
 	} else {
 		t.Log("the kernel has no IPv6; checking IPv4 only")
 	}
@@ -135,8 +138,8 @@ func TestE2ERootBypassFollowsPolicyRouting(t *testing.T) {
 				t.Errorf("AddRoute(%s, main0): %v", def, err)
 				continue
 			}
-			if iface, err := bypass.DefaultInterface(f.ipv6); err != nil || iface.Name != "main0" {
-				t.Errorf("DefaultInterface(%t) with only the main table's default = %+v, %v; want main0", f.ipv6, iface, err)
+			if iface, err := defaultroute.Interface(f.network); err != nil || iface.Name != "main0" {
+				t.Errorf("defaultroute.Interface(%s) with only the main table's default = %+v, %v; want main0", f.network, iface, err)
 			}
 			if err := netlink.AddRoute(index["policy0"], def, 51820); err != nil {
 				t.Errorf("AddRoute(%s, policy0, table 51820): %v", def, err)
@@ -144,8 +147,8 @@ func TestE2ERootBypassFollowsPolicyRouting(t *testing.T) {
 			if err := netlink.AddRule(netlink.Rule{IPv6: f.ipv6, Table: 51820, Priority: 100, SuppressPrefixlen: -1}); err != nil {
 				t.Errorf("AddRule(table 51820): %v", err)
 			}
-			if iface, err := bypass.DefaultInterface(f.ipv6); err != nil || iface.Name != "policy0" {
-				t.Errorf("DefaultInterface(%t) with a rule to table 51820 = %+v, %v; want policy0, which holds the default the kernel uses", f.ipv6, iface, err)
+			if iface, err := defaultroute.Interface(f.network); err != nil || iface.Name != "policy0" {
+				t.Errorf("defaultroute.Interface(%s) with a rule to table 51820 = %+v, %v; want policy0, which holds the default the kernel uses", f.network, iface, err)
 			}
 		}
 	})

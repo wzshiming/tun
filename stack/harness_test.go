@@ -20,7 +20,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 
-	"github.com/wzshiming/tun/flow"
+	"github.com/wzshiming/netflow"
 )
 
 const (
@@ -177,7 +177,7 @@ func testIsUnreachable(packet []byte) bool {
 		return len(icmp) >= header.ICMPv4MinimumSize && icmp.Type() == header.ICMPv4DstUnreachable
 	case header.IPv6Version:
 		ip := header.IPv6(packet)
-		if !ip.IsValid(len(packet)) || ip.TransportProtocol() != header.ICMPv6ProtocolNumber {
+		if !ip.IsValid(len(packet)) || tcpip.TransportProtocolNumber(ip.NextHeader()) != header.ICMPv6ProtocolNumber {
 			return false
 		}
 		icmp := header.ICMPv6(ip.Payload())
@@ -234,7 +234,7 @@ type testEnv struct {
 }
 
 // testEcho accepts every flow and writes back what it reads until its conn closes.
-var testEcho = flow.HandlerFunc(func(_ context.Context, f flow.Flow) {
+var testEcho = netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
 	if conn, err := f.Accept(); err == nil {
 		io.Copy(conn, conn)
 	}
@@ -246,7 +246,7 @@ func testServe(t *testing.T, opts Options) *testEnv {
 	return testServeWith(t, opts, testEcho)
 }
 
-func testServeWith(t *testing.T, opts Options, handler flow.Handler) *testEnv {
+func testServeWith(t *testing.T, opts Options, handler netflow.Handler) *testEnv {
 	t.Helper()
 	clientDev, client, err := netstack.CreateNetTUN([]netip.Addr{testClient4, testClient6}, nil, testMTU)
 	if err != nil {

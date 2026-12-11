@@ -1,0 +1,11 @@
+//go:build !linux
+
+package tun
+
+import "context"
+
+// Clean removes what a TUN of cfg left behind when its process was killed before it could undo it.
+// That is nothing here: the system removes the TUN, and its routes with it, once no process holds it, so Clean only checks cfg.
+func Clean(_ context.Context, cfg Config) error {
+	return validate(cfg)
+}

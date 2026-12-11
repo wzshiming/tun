@@ -14,14 +14,14 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/wzshiming/netflow"
+	"github.com/wzshiming/netflow/handler/tcp"
 	"github.com/wzshiming/tun"
 	"github.com/wzshiming/tun/bypass"
-	"github.com/wzshiming/tun/flow"
 	"github.com/wzshiming/tun/internal/hook"
 	"github.com/wzshiming/tun/internal/netlink"
 	"github.com/wzshiming/tun/routes"
 	"github.com/wzshiming/tun/stack"
-	"github.com/wzshiming/tun/stack/tcp"
 )
 
 // rpFilterChildEnv marks the copy of the test binary that TestE2ERootStrictRPFilter runs in a new network namespace.
@@ -100,8 +100,8 @@ func rpFilterChild(t *testing.T) {
 	if got := ttRouteDev(t, rpServer.Addr().String()); got != dev.Interface {
 		t.Fatalf("route to %s leaves through %q, want %s", rpServer.Addr(), got, dev.Interface)
 	}
-	mux := flow.NewMux()
-	mux.Handle("tcp", "", &tcp.Handler{Dialer: bypass.NewDialer(tun.CaptureRoutes(cfg))})
+	mux := netflow.NewServeMux()
+	mux.Handle("tcp", "", &tcp.Handler{DialContext: bypass.NewDialer(tun.CaptureRoutes(cfg)).DialContext})
 	errCh := make(chan error, 1)
 	go func() { errCh <- stack.Serve(ctx, dev, mux, stack.Options{}) }()
 

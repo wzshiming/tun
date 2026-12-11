@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"github.com/wzshiming/netflow/defaultroute"
 	"github.com/wzshiming/tun/bypass"
 )
 
@@ -23,8 +24,12 @@ const (
 // ttDefaultInterface returns the family's default-route interface, skipping the test when the runner has none.
 func ttDefaultInterface(t *testing.T, ipv6 bool) *net.Interface {
 	t.Helper()
-	iface, err := bypass.DefaultInterface(ipv6)
-	if errors.Is(err, bypass.ErrNoDefaultRoute) {
+	network := "ip4"
+	if ipv6 {
+		network = "ip6"
+	}
+	iface, err := defaultroute.Interface(network)
+	if errors.Is(err, defaultroute.ErrNoDefaultRoute) {
 		t.Skipf("no default route for ipv6=%t on this host", ipv6)
 	}
 	if err != nil {

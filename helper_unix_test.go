@@ -78,6 +78,8 @@ func TestHelperRejectsUsage(t *testing.T) {
 		{"no argument", nil},
 		{"relative path", []string{"rel"}},
 		{"two paths", []string{"/a", "/b"}},
+		{"clean before the path", []string{"clean", "/a"}},
+		{"an argument after clean", []string{"/a", "clean", "clean"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) { ttHelperRefuses(t, tc.args) })
 	}

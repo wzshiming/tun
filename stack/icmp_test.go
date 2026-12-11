@@ -11,7 +11,8 @@ import (
 
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 
-	"github.com/wzshiming/tun/flow"
+	"github.com/wzshiming/netflow"
+	"github.com/wzshiming/netflow/handler/icmp"
 )
 
 // testSilence is how long an echo request must stay unanswered.
@@ -35,8 +36,8 @@ type icmpEvent struct {
 }
 
 // testPong returns a handler that accepts every flow and answers each echo request with its echo reply, written under a wrong identifier and checksum, reporting what it read on events.
-func testPong(events chan<- icmpEvent) flow.Handler {
-	return flow.HandlerFunc(func(_ context.Context, f flow.Flow) {
+func testPong(events chan<- icmpEvent) netflow.Handler {
+	return netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
 		conn, err := f.Accept()
 		if err != nil {
 			return
@@ -66,16 +67,16 @@ func testPong(events chan<- icmpEvent) flow.Handler {
 func TestICMPEchoWithoutHandlerStaysUnanswered(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
-		handler flow.Handler
+		handler netflow.Handler
 	}{
 		{"nil handler", nil},
-		{"mux without icmp", func() flow.Handler {
-			m := flow.NewMux()
+		{"mux without icmp", func() netflow.Handler {
+			m := netflow.NewServeMux()
 			m.Handle("tcp", "", testEcho)
 			m.Handle("udp", "", testEcho)
 			return m
 		}()},
-		{"rejecting handler", flow.RejectHandler()},
+		{"rejecting handler", netflow.RejectHandler()},
 	} {
 		for _, fam := range icmpFamilies {
 			t.Run(tc.name+"/"+fam.name, func(t *testing.T) {
@@ -127,7 +128,7 @@ func TestICMPSessionWriteTakesOnlyEchoReplies(t *testing.T) {
 				errs          []error
 			}
 			results := make(chan result, 64)
-			env := testServeWith(t, Options{}, flow.HandlerFunc(func(_ context.Context, f flow.Flow) {
+			env := testServeWith(t, Options{}, netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
 				conn, err := f.Accept()
 				if err != nil {
 					return
@@ -181,12 +182,28 @@ func TestServeDispatchesICMPByAddress(t *testing.T) {
 	for _, fam := range icmpFamilies {
 		t.Run(fam.name, func(t *testing.T) {
 			events := make(chan icmpEvent, 64)
-			env := testServeMux(t, func(m *flow.Mux) { m.Handle("icmp", fam.other.String(), testPong(events)) })
+			env := testServeMux(t, func(m *netflow.ServeMux) { m.Handle("icmp", fam.other.String(), testPong(events)) })
 			if testPing(t, env, fam.client, fam.other, testWait) == nil {
 				t.Fatalf("echo to %v, registered on the Mux, got no reply within %v", fam.other, testWait)
 			}
 			if reply := testPing(t, env, fam.client, fam.another, testSilence); reply != nil {
 				t.Fatalf("echo to %v, which no pattern matches, was answered with % x, want it rejected", fam.another, reply)
+			}
+		})
+	}
+}
+
+// A ping through Serve reaches the Echo of netflow by the address it is mounted on, and no other address answers.
+func TestServeAnswersAPingWithTheEchoHandler(t *testing.T) {
+	for _, fam := range icmpFamilies {
+		t.Run(fam.name, func(t *testing.T) {
+			env := testServeMux(t, func(m *netflow.ServeMux) { m.Handle("icmp", fam.other.String(), icmp.Echo{}) })
+			reply := testPing(t, env, fam.client, fam.other, testWait)
+			if len(reply) < header.ICMPv4MinimumSize || string(reply[header.ICMPv4MinimumSize:]) != "test" {
+				t.Fatalf("ping of %v, where Echo is mounted, got % x, want an echo reply carrying \"test\"", fam.other, reply)
+			}
+			if reply := testPing(t, env, fam.client, fam.another, testSilence); reply != nil {
+				t.Fatalf("ping of %v, where nothing is mounted, was answered with % x", fam.another, reply)
 			}
 		})
 	}

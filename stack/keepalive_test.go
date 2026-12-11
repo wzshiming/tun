@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wzshiming/tun/flow"
+	"github.com/wzshiming/netflow"
 )
 
 const (
@@ -29,7 +29,7 @@ func keepAliveServe(t *testing.T) (*testEnv, <-chan net.Conn) {
 	t.Helper()
 	conns, release := make(chan net.Conn, 4), make(chan struct{})
 	opts := Options{KeepAliveIdle: testKeepAliveIdle, KeepAliveInterval: testKeepAliveInterval}
-	env := testServeWith(t, opts, flow.HandlerFunc(func(_ context.Context, f flow.Flow) {
+	env := testServeWith(t, opts, netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
 		if conn, err := f.Accept(); err == nil {
 			conns <- conn
 			<-release
