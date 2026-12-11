@@ -27,8 +27,8 @@ import (
 	"github.com/wzshiming/netflow/handler/icmp"
 	"github.com/wzshiming/netflow/handler/tcp"
 	"github.com/wzshiming/netflow/handler/udp"
+	"github.com/wzshiming/netflow/prefixes"
 	"github.com/wzshiming/tun"
-	"github.com/wzshiming/tun/routes"
 	"github.com/wzshiming/tun/stack"
 )
 
@@ -70,7 +70,7 @@ func (p ttExecProc) Wait() error {
 
 // ttConfig is the TUN every e2e test opens, with bypass and the default reserved blocks as its Bypass, and their default Include, as cmd/tun does by default.
 func ttConfig(bypass []netip.Prefix) tun.Config {
-	return tun.Config{Addresses: ttPrefixes("198.18.0.1/30", "fd00:6a77:7761::1/64"), MTU: 1500, Bypass: slices.Concat(bypass, routes.DefaultBypass()), Include: routes.DefaultInclude()}
+	return tun.Config{Addresses: ttPrefixes("198.18.0.1/30", "fd00:6a77:7761::1/64"), MTU: 1500, Bypass: slices.Concat(bypass, prefixes.NotRouted()), Include: prefixes.NAT64()}
 }
 
 func ttPrefixes(s ...string) []netip.Prefix {

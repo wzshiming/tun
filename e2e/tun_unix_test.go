@@ -18,10 +18,10 @@ import (
 	"github.com/wzshiming/elevate"
 
 	"github.com/wzshiming/netflow/defaultroute"
+	"github.com/wzshiming/netflow/prefixes"
 	"github.com/wzshiming/tun"
 	"github.com/wzshiming/tun/bypass"
 	"github.com/wzshiming/tun/internal/hook"
-	"github.com/wzshiming/tun/routes"
 )
 
 // TestE2EHelper swaps hook.Launch, so it must not run in parallel.
@@ -54,7 +54,7 @@ func TestE2EHelper(t *testing.T) {
 	// Bypassing everything else keeps the runner's own traffic off the TUN.
 	captured := ttPrefixes("1.1.1.1/32", "2606:4700:4700::1111/128", netip.PrefixFrom(ttUDPEchoTarget.Addr(), 32).String(), netip.PrefixFrom(ttConeSecondTarget.Addr(), 32).String(), netip.PrefixFrom(ttServed, 32).String())
 	// Captured takes a prefix of each family to cover, here the whole of it.
-	cfg := ttConfig(routes.Captured(ttPrefixes("0.0.0.0/0", "::/0"), captured))
+	cfg := ttConfig(prefixes.Difference(ttPrefixes("0.0.0.0/0", "::/0"), captured))
 	// Nothing within the bypass is taken back, NAT64 included.
 	cfg.Include = nil
 	want := captured

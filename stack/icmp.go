@@ -11,6 +11,8 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/checksum"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
+
+	"github.com/wzshiming/netflow/capture"
 )
 
 // icmpKey names an ICMP echo session: the echo requests one client address sends to one target under one identifier.
@@ -42,15 +44,15 @@ func (g *gateway) handleICMP(id stack.TransportEndpointID, pkt *stack.PacketBuff
 	// The stack parses the identifier as the local port.
 	target, client := addrPort(id.LocalAddress, 0), addrPort(id.RemoteAddress, id.LocalPort)
 	key := icmpKey{client.Addr(), target.Addr(), id.LocalPort}
-	receive(g, &g.icmp, key, datagram{payload: message}, "icmp", target, client, func(c *session) net.Conn {
-		return &icmpConn{session: c, s: g.s, netProto: pkt.NetworkProtocolNumber, key: key}
+	receive(g, &g.icmp, key, capture.Datagram{Payload: message}, "icmp", target, client, func(c *capture.Session) net.Conn {
+		return &icmpConn{Session: c, s: g.s, netProto: pkt.NetworkProtocolNumber, key: key}
 	})
 	return true
 }
 
 // icmpConn is an ICMP echo session: it reads the echo requests its client sends to its target and writes echo replies to the client from that target.
 type icmpConn struct {
-	*session
+	*capture.Session
 	s        *stack.Stack
 	netProto tcpip.NetworkProtocolNumber
 	key      icmpKey
@@ -58,13 +60,13 @@ type icmpConn struct {
 
 // Read returns the next echo request as the ICMP message the client sent, from its type byte on.
 func (c *icmpConn) Read(b []byte) (int, error) {
-	d, err := c.next()
-	return copy(b, d.payload), err
+	d, err := c.Next()
+	return copy(b, d.Payload), err
 }
 
 // Write sends b, an ICMP echo reply message from its type byte on, to the client from the session's target, with the session's identifier and a checksum of its own in place of those in b.
 func (c *icmpConn) Write(b []byte) (int, error) {
-	if c.isClosed() {
+	if c.Closed() {
 		return 0, net.ErrClosed
 	}
 	// Either family's IP packet carries at most 65535 bytes, the IPv4 header's 20 among them.
@@ -79,7 +81,7 @@ func (c *icmpConn) Write(b []byte) (int, error) {
 		return 0, fmt.Errorf("stack: write icmp from %v: %d-byte message exceeds %d bytes", c.key.target, len(b), maxSize)
 	}
 	// Both families' echo header is 8 bytes: type, code, checksum, identifier and sequence number.
-	e := c.writePacket(c.s, c.netProto, transProto, c.key.target, c.key.client, header.ICMPv4MinimumSize, b[header.ICMPv4MinimumSize:], func(route *stack.Route, pkt *stack.PacketBuffer, hdr []byte) {
+	e := writePacket(c.Session, c.s, c.netProto, transProto, c.key.target, c.key.client, header.ICMPv4MinimumSize, b[header.ICMPv4MinimumSize:], func(route *stack.Route, pkt *stack.PacketBuffer, hdr []byte) {
 		copy(hdr, b)
 		binary.BigEndian.PutUint16(hdr[2:], 0)
 		binary.BigEndian.PutUint16(hdr[4:], c.key.ident)

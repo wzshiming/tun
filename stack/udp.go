@@ -10,6 +10,8 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/checksum"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
+
+	"github.com/wzshiming/netflow/capture"
 )
 
 // handleUDP runs on the packet goroutine for every UDP packet, as no UDP endpoint is ever registered: it drops a datagram failing the length or checksum check, else queues it on its client endpoint's session, starting the session and its flow if none is live.
@@ -26,17 +28,17 @@ func (g *gateway) handleUDP(id stack.TransportEndpointID, pkt *stack.PacketBuffe
 	if !lengthValid || !csumValid {
 		return true
 	}
-	d := datagram{payload: pkt.Data().AsRange().ToSlice(), target: addrPort(id.LocalAddress, id.LocalPort)}
+	d := capture.Datagram{Payload: pkt.Data().AsRange().ToSlice(), Target: addrPort(id.LocalAddress, id.LocalPort)}
 	client := addrPort(id.RemoteAddress, id.RemotePort)
-	receive(g, &g.udp, client, d, "udp", d.target, client, func(c *session) net.Conn {
-		return &udpConn{session: c, s: g.s, netProto: pkt.NetworkProtocolNumber, target: d.target, client: client}
+	receive(g, &g.udp, client, d, "udp", d.Target, client, func(c *capture.Session) net.Conn {
+		return &udpConn{Session: c, s: g.s, netProto: pkt.NetworkProtocolNumber, target: d.Target, client: client}
 	})
 	return true
 }
 
 // udpConn is a UDP session: it reads the datagrams its client sends to any target and writes datagrams to its client from any source.
 type udpConn struct {
-	*session
+	*capture.Session
 	s              *stack.Stack
 	netProto       tcpip.NetworkProtocolNumber
 	target, client netip.AddrPort
@@ -44,11 +46,11 @@ type udpConn struct {
 
 // ReadFrom returns the next datagram and the destination the client sent it to; a closed session or a passed deadline fails it even with datagrams queued.
 func (c *udpConn) ReadFrom(b []byte) (int, net.Addr, error) {
-	d, err := c.next()
+	d, err := c.Next()
 	if err != nil {
 		return 0, nil, err
 	}
-	return copy(b, d.payload), net.UDPAddrFromAddrPort(d.target), nil
+	return copy(b, d.Payload), net.UDPAddrFromAddrPort(d.Target), nil
 }
 
 func (c *udpConn) Read(b []byte) (int, error) {
@@ -70,7 +72,7 @@ func (c *udpConn) Write(b []byte) (int, error) {
 }
 
 func (c *udpConn) writeFrom(b []byte, src netip.AddrPort) (int, error) {
-	if c.isClosed() {
+	if c.Closed() {
 		return 0, net.ErrClosed
 	}
 	ip, maxSize := src.Addr().Unmap(), 65527
@@ -88,7 +90,7 @@ func (c *udpConn) writeFrom(b []byte, src netip.AddrPort) (int, error) {
 	if len(b) > maxSize {
 		return 0, fmt.Errorf("stack: write udp from %v: %d-byte datagram exceeds %d bytes", src, len(b), maxSize)
 	}
-	e := c.writePacket(c.s, c.netProto, header.UDPProtocolNumber, ip, c.client.Addr(), header.UDPMinimumSize, b, func(route *stack.Route, pkt *stack.PacketBuffer, hdr []byte) {
+	e := writePacket(c.Session, c.s, c.netProto, header.UDPProtocolNumber, ip, c.client.Addr(), header.UDPMinimumSize, b, func(route *stack.Route, pkt *stack.PacketBuffer, hdr []byte) {
 		udpHdr := header.UDP(hdr)
 		length := uint16(pkt.Size())
 		udpHdr.Encode(&header.UDPFields{SrcPort: src.Port(), DstPort: c.client.Port(), Length: length})

@@ -7,7 +7,7 @@ import (
 )
 
 // ttSet returns the addresses of add less those of remove as the fewest prefixes that cover them, sorted with IPv4 first.
-// It works its way down from each whole family, halving a prefix that is partly covered, which is not how routes.Captured gets there.
+// It works its way down from each whole family, halving a prefix that is partly covered, which is not how prefixes.Difference gets there.
 func ttSet(add, remove []netip.Prefix) []netip.Prefix {
 	masked := func(ps []netip.Prefix) []netip.Prefix {
 		ps = slices.Clone(ps)

@@ -4,15 +4,10 @@ package stack
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"log"
-	"maps"
-	"net"
 	"net/netip"
-	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	wgtun "golang.zx2c4.com/wireguard/tun"
@@ -27,6 +22,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 
 	"github.com/wzshiming/netflow"
+	"github.com/wzshiming/netflow/capture"
 )
 
 const nicID tcpip.NICID = 1
@@ -119,11 +115,12 @@ func Serve(ctx context.Context, dev wgtun.Device, handler netflow.Handler, opts 
 		ctx:               runCtx,
 		handler:           handler,
 		logf:              opts.logf,
+		logger:            opts.Logger,
 		answerTimeout:     opts.answerTimeout(),
 		keepAliveIdle:     opts.keepAliveIdle(),
 		keepAliveInterval: opts.keepAliveInterval(),
-		udp:               sessions[netip.AddrPort]{max: opts.maxUDPSessions(), queue: opts.sessionQueueLen(), live: make(map[netip.AddrPort]*session)},
-		icmp:              sessions[icmpKey]{max: opts.maxICMPSessions(), queue: opts.sessionQueueLen(), live: make(map[icmpKey]*session)},
+		udp:               capture.Sessions[netip.AddrPort, struct{}]{Max: opts.maxUDPSessions(), QueueLen: opts.sessionQueueLen()},
+		icmp:              capture.Sessions[icmpKey, struct{}]{Max: opts.maxICMPSessions(), QueueLen: opts.sessionQueueLen()},
 	}
 	s, ep, err := g.newStack(dev, opts)
 	if err != nil {
@@ -188,22 +185,20 @@ func (g *gateway) abortUntilDrained(s *stack.Stack) {
 type gateway struct {
 	ctx     context.Context
 	handler netflow.Handler
-	// logf is Options.logf.
-	logf func(format string, args ...any)
-	s    *stack.Stack
+	// logf is Options.logf, and logger Options.Logger.
+	logf   func(format string, args ...any)
+	logger *log.Logger
+	s      *stack.Stack
 	// answerTimeout is Options.AnswerTimeout with its default, read once.
 	answerTimeout time.Duration
 	// keepAliveIdle and keepAliveInterval are Options.KeepAliveIdle and Options.KeepAliveInterval with their defaults, read once.
 	keepAliveIdle, keepAliveInterval time.Duration
 
-	// clock ticks with every datagram of a session, either way, which keeps the tick as its active.
-	clock atomic.Uint64
-
 	mu      sync.Mutex
 	stopped bool
 	flows   sync.WaitGroup
-	udp     sessions[netip.AddrPort] // by client endpoint
-	icmp    sessions[icmpKey]
+	udp     capture.Sessions[netip.AddrPort, struct{}] // by client endpoint
+	icmp    capture.Sessions[icmpKey, struct{}]
 }
 
 // start counts a new flow in; it reports false once Serve is shutting down.
@@ -220,103 +215,15 @@ func (g *gateway) start() bool {
 func (g *gateway) stop() {
 	g.mu.Lock()
 	g.stopped = true
-	live := slices.AppendSeq(slices.Collect(maps.Values(g.udp.live)), maps.Values(g.icmp.live))
 	g.mu.Unlock()
-	for _, c := range live {
-		c.Close()
-	}
+	g.udp.Stop()
+	g.icmp.Stop()
 }
 
-// serve runs the handler on a flow counted in by start and ends the flow once it returns.
-func (g *gateway) serve(f *capturedFlow) {
+// serve runs the handler on a flow counted in by start, rejecting it if left unanswered for answerTimeout, and ends the flow once it returns.
+func (g *gateway) serve(f *capture.Flow) {
 	defer g.flows.Done()
-	defer f.end()
-	ctx := g.ctx
-	if f.answerTimeout != 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithCancel(ctx)
-		defer cancel()
-		timer := time.AfterFunc(f.answerTimeout, func() {
-			if f.expire(cancel) {
-				g.logf("%s -> %s %s: rejected, left unanswered for %s", f.client, f.network, f.target, f.answerTimeout)
-			}
-		})
-		defer timer.Stop()
-	}
-	g.handler.ServeFlow(ctx, f)
-}
-
-var (
-	errAcceptTwice    = errors.New("stack: flow already accepted")
-	errAcceptRejected = errors.New("stack: flow already rejected")
-)
-
-// capturedFlow is a netflow.Flow whose protocol supplies accept and reject, each called at most once.
-type capturedFlow struct {
-	network        string
-	target, client netip.AddrPort
-	accept         func() (net.Conn, error)
-	reject         func()
-	// answerTimeout, unless 0, is how long the flow may stay unanswered before it is rejected and its ctx ended.
-	answerTimeout time.Duration
-
-	mu       sync.Mutex
-	answered bool
-	conn     net.Conn
-}
-
-func (f *capturedFlow) Network() string        { return f.network }
-func (f *capturedFlow) Target() netip.AddrPort { return f.target }
-func (f *capturedFlow) Client() netip.AddrPort { return f.client }
-
-func (f *capturedFlow) Accept() (net.Conn, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.answered {
-		if f.conn != nil {
-			return nil, errAcceptTwice
-		}
-		return nil, errAcceptRejected
-	}
-	f.answered = true
-	conn, err := f.accept()
-	if err != nil {
-		return nil, err
-	}
-	f.conn = conn
-	return conn, nil
-}
-
-func (f *capturedFlow) Reject() {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if !f.answered {
-		f.answered = true
-		f.reject()
-	}
-}
-
-// expire rejects the flow unless an answer has begun, ending its ctx before the client learns of it; it reports whether it rejected the flow.
-func (f *capturedFlow) expire(cancel context.CancelFunc) bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.answered {
-		return false
-	}
-	f.answered = true
-	cancel()
-	f.reject()
-	return true
-}
-
-// end rejects the flow if unanswered and closes its accepted conn.
-func (f *capturedFlow) end() {
-	f.Reject()
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.conn != nil {
-		f.conn.Close()
-	}
+	capture.Serve(g.ctx, g.handler, f, g.answerTimeout, g.logger)
 }
 
 func (g *gateway) newStack(dev wgtun.Device, opts Options) (_ *stack.Stack, _ *channel.Endpoint, err error) {
