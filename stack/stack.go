@@ -23,6 +23,7 @@ import (
 
 	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/capture"
+	"github.com/wzshiming/netflow/flowlog"
 )
 
 const nicID tcpip.NICID = 1
@@ -48,14 +49,16 @@ type Options struct {
 	MaxTCPHandshakes int
 	// LinkQueueLen is how many packets the stack holds for the device to write; a packet beyond it is dropped. 0 means 1024.
 	LinkQueueLen int
-	// Logger reports what Serve does to a flow on its own, a TCP flow it rejects as left unanswered or a session it ends for one more, and what fails; nil reports nothing.
-	Logger *log.Logger
+	// Logger reports what Serve does to a flow on its own, a TCP flow it rejects as left unanswered or a session it ends for one more, and what fails;
+	// a *log.Logger is one, and nil, a nil *log.Logger included, reports nothing.
+	Logger flowlog.Logger
 }
 
 func (o Options) logf(format string, args ...any) {
-	if o.Logger != nil {
-		o.Logger.Printf(format, args...)
+	if l, ok := o.Logger.(*log.Logger); o.Logger == nil || ok && l == nil {
+		return
 	}
+	o.Logger.Println(fmt.Sprintf(format, args...))
 }
 
 // positive returns n, or def unless n is positive.
@@ -187,7 +190,7 @@ type gateway struct {
 	handler netflow.Handler
 	// logf is Options.logf, and logger Options.Logger.
 	logf   func(format string, args ...any)
-	logger *log.Logger
+	logger flowlog.Logger
 	s      *stack.Stack
 	// answerTimeout is Options.AnswerTimeout with its default, read once.
 	answerTimeout time.Duration
