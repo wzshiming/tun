@@ -12,6 +12,14 @@ import (
 	"github.com/wzshiming/netflow/defaultroute"
 )
 
+// Dialer dials the connections that stay off the TUN: NewDialer sets its Control, and the rest of a net.Dialer, Timeout among them, is the caller's.
+// It is a net.Dialer, which a caller of the standard library takes as one, and has the name of tproxy's: a program that uses either package dials the same way.
+type Dialer = net.Dialer
+
+// ListenConfig opens the packet sockets that stay off the TUN: NewListenConfig sets its Control.
+// It is a net.ListenConfig, as an icmp.Handler of netflow takes one, and has the name of tproxy's.
+type ListenConfig = net.ListenConfig
+
 type boundIface struct {
 	Index int
 	Name  string
@@ -35,7 +43,7 @@ func (routeChanges) generation() (uint64, bool) { return defaultroute.Generation
 // NewDialer returns a dialer that binds sockets for destinations in capture to the default-route interface current at dial time.
 // It looks the interface up again as soon as the OS announces a route or interface change, see defaultroute.Watch, and at least once a
 // minute; where route changes cannot be watched, at least once a second.
-func NewDialer(capture []netip.Prefix) *net.Dialer {
+func NewDialer(capture []netip.Prefix) *Dialer {
 	// Platforms without interface binding leave bindDefault nil.
 	if bindDefault == nil {
 		return &net.Dialer{}
@@ -67,7 +75,7 @@ func newDialer(capture []netip.Prefix, lookup lookupFunc, bind bindFunc, now fun
 // The interface is fixed when the socket is created: a later default-route change does not move the socket, so a caller
 // that wants sockets to follow it closes them on a Change from defaultroute.Watch. New sockets follow it as NewDialer's do.
 // An empty capture, or a platform that cannot bind, yields a zero-value ListenConfig.
-func NewListenConfig(capture []netip.Prefix) *net.ListenConfig {
+func NewListenConfig(capture []netip.Prefix) *ListenConfig {
 	if len(capture) == 0 || bindDefault == nil {
 		return &net.ListenConfig{}
 	}
