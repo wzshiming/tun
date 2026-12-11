@@ -5,10 +5,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
+	"os"
 	"os/exec"
 	"regexp"
 	"strings"
+	"time"
+
+	"golang.org/x/net/route"
+	"golang.org/x/sys/unix"
+
+	"github.com/wzshiming/tun/internal/routesock"
 )
 
 func defaultTools() tools {
@@ -61,9 +69,18 @@ var plainName = regexp.MustCompile(`^[A-Za-z0-9]+$`)
 
 // scopedDefault ensures a default route scoped to the default interface; without one, darwin finds no route for a socket bound there once a capture route covers its destination.
 func scopedDefault(ctx context.Context, route string, run runFunc) (argv []string, err error) {
+	def, ok := defaultGateway(ctx, route)
+	if !ok {
+		return nil, nil
+	}
+	return ensureScoped(ctx, route, run, def)
+}
+
+// defaultGateway returns the IPv4 default route, as route get reports it, unless there is none through a gateway on an interface of a plain name.
+func defaultGateway(ctx context.Context, route string) (gatewayRoute, bool) {
 	out, err := runOutput(ctx, []string{route, "-n", "get", "-inet", "default"})
 	if err != nil {
-		return nil, nil
+		return gatewayRoute{}, false
 	}
 	var gateway, ifname string
 	for line := range strings.Lines(string(out)) {
@@ -77,15 +94,99 @@ func scopedDefault(ctx context.Context, route string, run runFunc) (argv []strin
 	}
 	gw, err := netip.ParseAddr(gateway)
 	if err != nil || !gw.Is4() || !plainName.MatchString(ifname) {
-		return nil, nil
+		return gatewayRoute{}, false
 	}
-	argv = []string{route, "-n", "add", "-inet", "-ifscope", ifname, "default", gw.String()}
+	return gatewayRoute{ifname: ifname, gateway: gw.String()}, true
+}
+
+// ensureScoped adds the default route through def's gateway scoped to its interface, or changes the one there to it.
+func ensureScoped(ctx context.Context, route string, run runFunc, def gatewayRoute) (argv []string, err error) {
+	argv = []string{route, "-n", "add", "-inet", "-ifscope", def.ifname, "default", def.gateway}
 	if err = run(ctx, argv); err != nil && strings.Contains(err.Error(), "File exists") {
-		argv = []string{route, "-n", "change", "-inet", "-ifscope", ifname, "default", gw.String()}
+		argv = []string{route, "-n", "change", "-inet", "-ifscope", def.ifname, "default", def.gateway}
 		err = run(ctx, argv)
 	}
 	return argv, err
 }
+
+// follow keeps the scoped default route configure added in step with the default route as the network changes, as when another Wi-Fi network or interface takes over,
+// until the stop it returns: once each burst of routing socket messages settles, it ensures the scoped default for the default route then, unless the routing table holds it.
+func follow(t tools, _ string, cfg Config, run runFunc) (stop func()) {
+	if a4, _ := addresses(cfg); !a4.IsValid() || t.route == "" {
+		return func() {}
+	}
+	m, err := routesock.Subscribe()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "tun: not following default route changes:", err)
+		return func() {}
+	}
+	check := func(k *scopedKeeper) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		def, ok := defaultGateway(ctx, t.route)
+		k.check(def, ok, hasScopedDefault, func(def gatewayRoute) {
+			if argv, err := ensureScoped(ctx, t.route, run, def); err != nil {
+				fmt.Fprintf(os.Stderr, "tun: scoped default: %s: %v\n", strings.Join(argv, " "), err)
+			}
+		})
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		// configure ensured the scoped default for the default route of now: the keeper starts from it, ensuring nothing.
+		k := &scopedKeeper{}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if def, ok := defaultGateway(ctx, t.route); ok {
+			k.ensured, k.seen = def, hasScopedDefault(def)
+		}
+		cancel()
+		settled(m.Wait, followSettle, func() { check(k) })
+	}()
+	return func() {
+		m.Close()
+		<-done
+	}
+}
+
+// hasScopedDefault reports whether the routing table holds an IPv4 default route through def's gateway scoped to its interface.
+var hasScopedDefault = func(def gatewayRoute) bool {
+	iface, err := net.InterfaceByName(def.ifname)
+	if err != nil {
+		return false
+	}
+	gw, err := netip.ParseAddr(def.gateway)
+	if err != nil || !gw.Is4() {
+		return false
+	}
+	rib, err := route.FetchRIB(unix.AF_INET, route.RIBTypeRoute, 0)
+	if err != nil {
+		return false
+	}
+	msgs, err := route.ParseRIB(route.RIBTypeRoute, rib)
+	if err != nil {
+		return false
+	}
+	zero := func(a route.Addr) bool {
+		ip, ok := a.(*route.Inet4Addr)
+		return ok && ip.IP == [4]byte{}
+	}
+	for _, msg := range msgs {
+		m, ok := msg.(*route.RouteMessage)
+		if !ok || m.Index != iface.Index || m.Flags&unix.RTF_IFSCOPE == 0 || m.Flags&unix.RTF_UP == 0 || len(m.Addrs) <= unix.RTAX_NETMASK {
+			continue
+		}
+		if !zero(m.Addrs[unix.RTAX_DST]) || (m.Addrs[unix.RTAX_NETMASK] != nil && !zero(m.Addrs[unix.RTAX_NETMASK])) {
+			continue
+		}
+		if g, ok := m.Addrs[unix.RTAX_GATEWAY].(*route.Inet4Addr); ok && g.IP == gw.As4() {
+			return true
+		}
+	}
+	return false
+}
+
+// unconfigure has nothing to undo on darwin: the routes go with the TUN, and the scoped default stays for the interface it serves.
+func unconfigure(Config, int) error { return nil }
 
 // defaultRun runs argv without a shell; a failure's error carries the command's combined output.
 func defaultRun(ctx context.Context, argv []string) error {
@@ -95,9 +196,3 @@ func defaultRun(ctx context.Context, argv []string) error {
 	}
 	return err
 }
-
-// follow keeps the configuration of the TUN name current as the network changes, until stop; nothing needs it yet.
-func follow(tools, string, Config, runFunc) (stop func()) { return func() {} }
-
-// unconfigure undoes what the TUN of cfg, of that interface index, would leave behind once closed: nothing, as closing it removes its addresses and routes.
-func unconfigure(Config, int) error { return nil }
