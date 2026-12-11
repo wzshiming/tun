@@ -63,8 +63,8 @@ func main() {
 	included := newPrefixList(cfg.Include)
 	flag.Var(&addrs, "addr", fmt.Sprintf("TUN address in CIDR form, repeatable (default %s)", (&defaultAddrs).String()))
 	flag.IntVar(&cfg.MTU, "mtu", cfg.MTU, "TUN MTU")
-	flag.Var(bypassed, "bypass", "destination CIDRs or IPs left to the existing routes, comma-separated and repeatable; any given replace the defaults, which \"default\" names, and an empty value given alone leaves none")
-	flag.Var(included, "include", "destination CIDRs or IPs within -bypass captured all the same, comma-separated and repeatable; any given replace the defaults, which \"default\" names, and an empty value given alone leaves none")
+	flag.Var(bypassed, "bypass", "destination CIDRs or IPs never captured, comma-separated and repeatable; any given replace the defaults, which \"default\" names, and an empty value given alone leaves none")
+	flag.Var(included, "include", "destination CIDRs or IPs within -bypass captured all the same, comma-separated and repeatable")
 	flag.StringVar(&cfg.Name, "name", cfg.Name, "interface name (ignored on macOS)")
 	s.relay.ICMP = true
 	relayFlags(flag.CommandLine, &s.relay)

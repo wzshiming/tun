@@ -4,6 +4,8 @@ import (
 	"net/netip"
 	"slices"
 	"testing"
+
+	"github.com/wzshiming/netflow/prefixes"
 )
 
 // ttSet returns the addresses of add less those of remove as the fewest prefixes that cover them, sorted with IPv4 first.
@@ -207,11 +209,18 @@ func TestCaptureRoutesBypassingAllIPv4KeepsOnlyIPv6(t *testing.T) {
 	}
 }
 
-// TestDefaultConfigIsValid checks that DefaultConfig opens as it is, and that it captures the NAT64 prefix within the blocks it leaves to the existing routes.
+// TestDefaultConfigIsValid checks that DefaultConfig opens as it is, that it leaves the blocks of prefixes.Reserved to the existing routes, as tproxy does, and that it captures the NAT64 prefix, which is not among them.
 func TestDefaultConfigIsValid(t *testing.T) {
 	cfg := DefaultConfig()
 	if err := validate(cfg); err != nil {
 		t.Fatalf("validate(DefaultConfig()) = %v", err)
+	}
+	if !slices.Equal(cfg.Bypass, prefixes.Reserved()) || len(cfg.Include) != 0 {
+		t.Errorf("DefaultConfig() bypasses %v and includes %v, want prefixes.Reserved and nothing", cfg.Bypass, cfg.Include)
+	}
+	lan := netip.MustParseAddr("192.168.1.1")
+	if slices.ContainsFunc(CaptureRoutes(cfg), func(p netip.Prefix) bool { return p.Contains(lan) }) {
+		t.Errorf("CaptureRoutes(DefaultConfig()) captures %v, a private address", lan)
 	}
 	nat64 := netip.MustParseAddr("64:ff9b::c000:201")
 	if !slices.ContainsFunc(CaptureRoutes(cfg), func(p netip.Prefix) bool { return p.Contains(nat64) }) {
