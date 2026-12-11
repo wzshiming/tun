@@ -4,16 +4,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"io"
 	"net"
 	"os"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/wzshiming/elevate"
+	"github.com/wzshiming/elevate/connect"
 	wgtun "golang.zx2c4.com/wireguard/tun"
 
 	"github.com/wzshiming/tun/internal/frame"
@@ -93,19 +92,6 @@ func ttRelayRead(t *testing.T, dev wgtun.Device) ([]byte, error) {
 	}
 }
 
-func TestHelperAddrAcceptsOnlyLoopbackAddrPorts(t *testing.T) {
-	for _, s := range []string{"127.0.0.1:5000", "127.1.2.3:1", "[::1]:5000"} {
-		if _, err := helperAddr(s); err != nil {
-			t.Errorf("helperAddr(%q) = %v, want it accepted", s, err)
-		}
-	}
-	for _, s := range []string{"10.0.0.1:5000", "0.0.0.0:5000", "[::]:5000", "localhost:5000", "evil.example:5000", "127.0.0.1", ""} {
-		if _, err := helperAddr(s); err == nil {
-			t.Errorf("helperAddr(%q) = nil error, want it refused", s)
-		}
-	}
-}
-
 // ttRelayProc is a fake elevate.Proc whose Wait returns err once done is closed.
 type ttRelayProc struct {
 	done chan struct{}
@@ -133,28 +119,23 @@ func ttRelaySwapLaunch(t *testing.T, launch func(context.Context, string, []stri
 	hook.Launch = launch
 }
 
-// ttRelayLaunch returns a launch that records its arguments and runs serveHelper in a goroutine after a connection with a wrong token.
+// ttRelayLaunch returns a launch that records its arguments and runs serveHelper in a goroutine, connected back as Helper is.
 func ttRelayLaunch(open func(context.Context, Config) (*Device, error), gotArgs *[]string) func(context.Context, string, []string) (elevate.Proc, error) {
 	return func(_ context.Context, exe string, args []string) (elevate.Proc, error) {
 		*gotArgs = append([]string{exe}, args...)
 		proc := &ttRelayProc{done: make(chan struct{})}
 		go func() {
 			defer close(proc.done)
-			if len(args) != 3 {
+			if len(args) < 1 || args[0] != HelperCommand {
 				proc.err = ttRelayExit(2)
 				return
 			}
-			if bad, err := net.Dial("tcp4", args[1]); err == nil {
-				bad.Write([]byte(strings.Repeat("0", len(args[2]))))
-				io.Copy(io.Discard, bad)
-				bad.Close()
-			}
-			conn, err := net.Dial("tcp4", args[1])
-			if err != nil {
+			conn, rest, err := connect.Dial(context.Background(), args[1:])
+			if err != nil || len(rest) != 0 {
 				proc.err = ttRelayExit(1)
 				return
 			}
-			proc.err = ttRelayExit(serveHelper(conn, args[2], open))
+			proc.err = ttRelayExit(serveHelper(conn, open))
 		}()
 		return proc, nil
 	}
@@ -176,9 +157,9 @@ func TestOpenViaRelayReturnsRelayedDevice(t *testing.T) {
 		t.Fatalf("openViaRelay: %v", err)
 	}
 	defer dev.Close()
-	if len(args) != 4 || args[0] != "/x/app.exe" || args[1] != HelperCommand ||
-		!regexp.MustCompile(`^127\.0\.0\.1:\d+$`).MatchString(args[2]) || !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(args[3]) {
-		t.Fatalf("launch got %q, want [/x/app.exe tun-helper 127.0.0.1:<port> <64 hex>]", args)
+	// What follows HelperCommand is where to connect back, which connect.Dial took above, and nothing of the helper's own.
+	if where, rest, err := connect.SplitArgs(args[min(2, len(args)):]); len(args) < 2 || args[0] != "/x/app.exe" || args[1] != HelperCommand || err != nil || len(where) == 0 || len(rest) != 0 {
+		t.Fatalf("launch got %q, want [/x/app.exe tun-helper <the Args of an connect.Listener>]", args)
 	}
 	if dev.Interface != "tun" || len(dev.Warnings) != 1 || dev.Warnings[0] != "w1" {
 		t.Errorf("Device Interface, Warnings = %q, %q, want tun, [w1]", dev.Interface, dev.Warnings)
@@ -472,8 +453,7 @@ func TestServeHelperRejectsInvalidRequest(t *testing.T) {
 	opened := false
 	open := func(context.Context, Config) (*Device, error) { opened = true; return nil, errors.New("tt") }
 	code := make(chan int, 1)
-	go func() { code <- serveHelper(b, "tok", open) }()
-	io.ReadFull(a, make([]byte, 3))
+	go func() { code <- serveHelper(b, open) }()
 	frame.Write(a, Config{MTU: 1500})
 	var rep reply
 	if err := frame.Read(a, &rep); err != nil || rep.Error == "" {
