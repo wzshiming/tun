@@ -12,7 +12,6 @@ import (
 	wgtun "golang.zx2c4.com/wireguard/tun"
 
 	"github.com/wzshiming/netflow/prefixes"
-	"github.com/wzshiming/tun/routes"
 )
 
 // HelperCommand is the subcommand Open runs the privileged helper as; the program must dispatch os.Args[1] == HelperCommand to Helper(os.Args[2:]).
@@ -29,10 +28,10 @@ type Config struct {
 	MTU int `json:"mtu"`
 	// Bypass lists the destinations left to the existing routes.
 	// Nothing else is: a caller that wants loopback, link-local or multicast destinations off the TUN lists them here.
-	// routes.DefaultBypass returns the reserved blocks such a caller would list.
+	// prefixes.NotRouted of package github.com/wzshiming/netflow/prefixes returns the reserved blocks such a caller would list.
 	// On Linux, where the capture takes only what the main table's default would route, main's narrower routes, such as a LAN's or a VPN's, keep their destinations too.
 	Bypass []netip.Prefix `json:"bypass,omitempty"`
-	// Include lists the destinations within Bypass that are captured all the same, such as routes.DefaultInclude within routes.DefaultBypass.
+	// Include lists the destinations within Bypass that are captured all the same, such as prefixes.NAT64 within prefixes.NotRouted.
 	// A destination outside Bypass is captured whether listed or not.
 	Include []netip.Prefix `json:"include,omitempty"`
 }
@@ -111,7 +110,7 @@ func validate(cfg Config) error {
 
 // CaptureRoutes returns the destinations Open captures, as prefixes sorted with IPv4 first: each family with an address, less Bypass but for Include, and less the subnets of Addresses.
 func CaptureRoutes(cfg Config) []netip.Prefix {
-	return routes.Captured(cfg.Addresses, slices.Concat(cfg.bypassed(), cfg.Addresses))
+	return prefixes.Difference(prefixes.Families(cfg.Addresses), slices.Concat(cfg.bypassed(), cfg.Addresses))
 }
 
 // bypassed returns the destinations left to the existing routes: Bypass less Include.
@@ -122,7 +121,7 @@ func (cfg Config) bypassed() []netip.Prefix {
 // installRoutes returns the routes Open adds to the TUN: CaptureRoutes with the subnets of Addresses left in, which saves the routes carving them out takes.
 // Each address already routes its subnet into the TUN, so a route that is exactly such a subnet is left to it.
 func installRoutes(cfg Config) []netip.Prefix {
-	return slices.DeleteFunc(routes.Captured(cfg.Addresses, cfg.bypassed()), func(p netip.Prefix) bool {
+	return slices.DeleteFunc(prefixes.Difference(prefixes.Families(cfg.Addresses), cfg.bypassed()), func(p netip.Prefix) bool {
 		return slices.ContainsFunc(cfg.Addresses, func(a netip.Prefix) bool { return a.Masked() == p })
 	})
 }

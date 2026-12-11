@@ -16,11 +16,11 @@ import (
 
 	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/handler/tcp"
+	"github.com/wzshiming/netflow/prefixes"
 	"github.com/wzshiming/tun"
 	"github.com/wzshiming/tun/bypass"
 	"github.com/wzshiming/tun/internal/hook"
 	"github.com/wzshiming/tun/internal/netlink"
-	"github.com/wzshiming/tun/routes"
 	"github.com/wzshiming/tun/stack"
 )
 
@@ -90,7 +90,7 @@ func rpFilterChild(t *testing.T) {
 		}
 	}
 
-	cfg := tun.Config{Addresses: ttPrefixes("198.18.0.1/30"), MTU: 1500, Bypass: routes.DefaultBypass(), Include: routes.DefaultInclude()}
+	cfg := tun.Config{Addresses: ttPrefixes("198.18.0.1/30"), MTU: 1500, Bypass: prefixes.NotRouted(), Include: prefixes.NAT64()}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	dev := ttOpen(t, ctx, cfg)

@@ -8,6 +8,8 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/waiter"
+
+	"github.com/wzshiming/netflow/capture"
 )
 
 // forwardTCP serves a new connection on the forwarder's own goroutine; Accept completes the handshake, Reject resets the client.
@@ -17,11 +19,8 @@ func (g *gateway) forwardTCP(r *tcp.ForwarderRequest) {
 		return
 	}
 	id := r.ID()
-	g.serve(&capturedFlow{
-		network: "tcp",
-		target:  addrPort(id.LocalAddress, id.LocalPort),
-		client:  addrPort(id.RemoteAddress, id.RemotePort),
-		accept: func() (net.Conn, error) {
+	g.serve(capture.NewFlow("tcp", addrPort(id.LocalAddress, id.LocalPort), addrPort(id.RemoteAddress, id.RemotePort),
+		func() (net.Conn, error) {
 			var wq waiter.Queue
 			ep, e := r.CreateEndpoint(&wq)
 			if e != nil {
@@ -37,7 +36,6 @@ func (g *gateway) forwardTCP(r *tcp.ForwarderRequest) {
 			ep.SocketOptions().SetKeepAlive(true)
 			return gonet.NewTCPConn(&wq, ep), nil
 		},
-		reject:        func() { r.Complete(true) },
-		answerTimeout: g.answerTimeout,
-	})
+		func() { r.Complete(true) },
+	))
 }
