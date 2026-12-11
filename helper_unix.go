@@ -3,13 +3,14 @@
 package tun
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net"
 	"os"
-	"path/filepath"
 	"time"
 
+	"github.com/wzshiming/elevate/connect"
 	"github.com/wzshiming/tun/internal/frame"
 	"github.com/wzshiming/tun/internal/hook"
 )
@@ -19,8 +20,9 @@ const helperClean = "clean"
 
 // Helper runs the HelperCommand subcommand that Open and Clean launch as root.
 func Helper(args []string) int {
-	clean := len(args) == 2 && args[1] == helperClean
-	if len(args) != 1 && !clean || !filepath.IsAbs(args[0]) {
+	where, rest, err := connect.SplitArgs(args)
+	clean := len(rest) == 1 && rest[0] == helperClean
+	if err != nil || len(rest) != 0 && !clean {
 		fmt.Fprintln(os.Stderr, "usage: "+HelperCommand+" <absolute unix socket path> ["+helperClean+"]")
 		return 2
 	}
@@ -30,7 +32,7 @@ func Helper(args []string) int {
 	}
 	// CreateTUN would write the interface name to the file this names.
 	os.Unsetenv("WG_TUN_NAME_FILE")
-	c, err := net.DialTimeout("unix", args[0], 5*time.Second)
+	c, _, err := connect.Dial(context.Background(), where)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "tun-helper:", err)
 		return 1

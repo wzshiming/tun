@@ -5,15 +5,14 @@ package tun
 import (
 	"context"
 	"errors"
-	"net"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/wzshiming/elevate"
+	"github.com/wzshiming/elevate/connect"
 
 	"github.com/wzshiming/tun/internal/hook"
 )
@@ -32,18 +31,15 @@ func ttWinHelperSwap(t *testing.T, fake func(ctx context.Context, exe string, ar
 	return &calls
 }
 
-func TestHelperRejectsWrongArgCounts(t *testing.T) {
-	for _, args := range [][]string{nil, {"127.0.0.1:1"}, {"127.0.0.1:1", "tok", "x"}} {
+func TestHelperRejectsWrongArgs(t *testing.T) {
+	ln, err := connect.Listen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	for _, args := range [][]string{nil, {`relative\s`}, append(ln.Args(), "x")} {
 		if got := Helper(args); got != 2 {
 			t.Errorf("Helper(%q) = %d, want 2", args, got)
-		}
-	}
-}
-
-func TestHelperRejectsAddressesOtherThanLoopbackAddrPorts(t *testing.T) {
-	for _, addr := range []string{"10.0.0.1:1", "localhost:1", "127.0.0.1"} {
-		if got := Helper([]string{addr, "tok"}); got != 2 {
-			t.Errorf("Helper(%q) = %d, want 2", addr, got)
 		}
 	}
 }
@@ -52,15 +48,15 @@ func TestHelperRefusesToRunUnelevated(t *testing.T) {
 	prev := hook.IsElevated
 	t.Cleanup(func() { hook.IsElevated = prev })
 	hook.IsElevated = func() bool { return false }
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	ln, err := connect.Listen()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	if got := Helper([]string{ln.Addr().String(), "tok"}); got != 2 {
+	if got := Helper(ln.Args()); got != 2 {
 		t.Errorf("Helper unelevated = %d, want 2", got)
 	}
-	ln.(*net.TCPListener).SetDeadline(time.Now().Add(100 * time.Millisecond))
+	ln.SetDeadline(time.Now().Add(100 * time.Millisecond))
 	if c, err := ln.Accept(); err == nil {
 		c.Close()
 		t.Error("an unelevated Helper connected to the parent, want it to stop first")
@@ -95,9 +91,11 @@ func TestOpenElevatesTestBinaryAndReturnsDenied(t *testing.T) {
 		t.Fatalf("elevate called %d times, want once", len(*calls))
 	}
 	got := (*calls)[0]
-	if len(got) != 4 || got[0] != exe || got[1] != HelperCommand ||
-		!regexp.MustCompile(`^127\.0\.0\.1:\d+$`).MatchString(got[2]) || !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(got[3]) {
-		t.Errorf("elevate got %q, want [%s tun-helper 127.0.0.1:<port> <64 hex>]", got, exe)
+	if len(got) < 2 || got[0] != exe || got[1] != HelperCommand {
+		t.Fatalf("elevate got %q, want [%s tun-helper <where to connect>]", got, exe)
+	}
+	if _, rest, err := connect.SplitArgs(got[2:]); err != nil || len(rest) != 0 {
+		t.Errorf("elevate got %q, want where to connect alone after tun-helper; SplitArgs = %q, %v", got, rest, err)
 	}
 }
 

@@ -9,11 +9,13 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/wzshiming/elevate"
+	"github.com/wzshiming/elevate/connect"
 	wgtun "golang.zx2c4.com/wireguard/tun"
 
 	"github.com/wzshiming/tun/internal/frame"
@@ -106,23 +108,10 @@ func (h *helper) release() {
 	h.lcancel()
 }
 
-// launchHelper launches HelperCommand as root, prompting for the privileges, with the socket it is to connect to and then args, and waits for it to connect.
+// launchHelper launches HelperCommand as root, prompting for the privileges, with the Args of an connect.Listener and then args, and waits for it to connect back.
 // Until the caller's stopCancel, ctx ending ends the launch and with it the prompt.
 func launchHelper(ctx context.Context, args ...string) (*helper, error) {
-	dir, err := os.MkdirTemp("", "tun-helper-")
-	if err == nil && len(dir+"/s") > 100 {
-		os.Remove(dir)
-		dir, err = os.MkdirTemp("/tmp", "tun-")
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(dir)
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return nil, err
-	}
-	sock := dir + "/s"
-	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
+	ln, err := connect.Listen()
 	if err != nil {
 		return nil, err
 	}
@@ -138,16 +127,14 @@ func launchHelper(ctx context.Context, args ...string) (*helper, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, p := range []string{exe, sock} {
-		if strings.ContainsFunc(p, func(r rune) bool { return r < 0x20 }) {
-			return nil, fmt.Errorf("tun: control character in path %q", p)
-		}
+	if strings.ContainsFunc(exe, func(r rune) bool { return r < 0x20 }) {
+		return nil, fmt.Errorf("tun: control character in path %q", exe)
 	}
 
 	// The helper outlives ctx once the caller stops ctx from ending the launch, as Open does when the helper holds the TUN.
 	lctx, lcancel := context.WithCancel(context.WithoutCancel(ctx))
 	stopCancel := context.AfterFunc(ctx, lcancel)
-	proc, err := hook.Launch(lctx, exe, append([]string{HelperCommand, sock}, args...))
+	proc, err := hook.Launch(lctx, exe, slices.Concat([]string{HelperCommand}, ln.Args(), args))
 	if err != nil {
 		stopCancel()
 		lcancel()
@@ -162,8 +149,9 @@ func launchHelper(ctx context.Context, args ...string) (*helper, error) {
 		close(exited)
 	}()
 
-	conn, err := ln.AcceptUnix()
+	c, err := ln.Accept()
 	ln.Close()
+	conn, _ := c.(*net.UnixConn)
 	if err != nil {
 		stopCancel()
 		lcancel()
