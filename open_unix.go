@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wzshiming/elevate"
@@ -66,10 +67,13 @@ func Open(ctx context.Context, cfg Config) (*Device, error) {
 		}
 	}
 
-	cctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	proc, err := hook.Launch(cctx, exe, []string{HelperCommand, sock})
+	// Until the helper holds the TUN, ctx ending ends the launch and with it the prompt; from then on the helper outlives ctx, and the device's Close ends it.
+	lctx, lcancel := context.WithCancel(context.WithoutCancel(ctx))
+	stopCancel := context.AfterFunc(ctx, lcancel)
+	proc, err := hook.Launch(lctx, exe, []string{HelperCommand, sock})
 	if err != nil {
+		stopCancel()
+		lcancel()
 		return nil, err
 	}
 	var waitErr error
@@ -84,7 +88,8 @@ func Open(ctx context.Context, cfg Config) (*Device, error) {
 	conn, err := ln.AcceptUnix()
 	ln.Close()
 	if err != nil {
-		cancel()
+		stopCancel()
+		lcancel()
 		<-exited
 		switch {
 		case ctx.Err() != nil:
@@ -118,45 +123,90 @@ func Open(ctx context.Context, cfg Config) (*Device, error) {
 		if err == nil && rep.Error != "" {
 			err = errors.New(rep.Error)
 		}
-		if err != nil && f != nil {
-			f.Close()
-			f = nil
+		if err == nil && f == nil {
+			err = errors.New("reply carries no TUN descriptor")
 		}
 	}
-	// The helper exits on reading EOF.
-	conn.Close()
 	os.RemoveAll(dir)
+	var dev wgtun.Device
 	if err != nil {
-		cancel()
-	}
-	<-exited
-	if err == nil && f == nil {
-		err = errors.New("reply carries no TUN descriptor")
+		if f != nil {
+			f.Close()
+		}
+		err = fmt.Errorf("tun: tun helper: %w", err)
+	} else if dev, err = deviceFromFile(f); err != nil {
+		err = fmt.Errorf("tun: %w", err)
+	} else if !stopCancel() {
+		// ctx ended as the helper replied, and the launch with it.
+		dev.Close()
+		err = ctx.Err()
 	}
 	if err != nil {
-		return nil, fmt.Errorf("tun: tun helper: %w", err)
+		// The helper exits on reading EOF.
+		conn.Close()
+		stopCancel()
+		lcancel()
+		<-exited
+		return nil, err
 	}
-	dev, err := deviceFromFile(f)
-	if err != nil {
-		return nil, fmt.Errorf("tun: %w", err)
+	conn.SetDeadline(time.Time{})
+	release := func() error {
+		// The helper holds the TUN too: closing the connection has it close its own and undo what it configured, then exit.
+		conn.Close()
+		timer := time.NewTimer(helperExitTimeout)
+		defer timer.Stop()
+		select {
+		case <-exited:
+		case <-timer.C:
+		}
+		lcancel()
+		return nil
 	}
-	return &Device{Device: dev, Interface: rep.Name, Warnings: rep.Warnings}, nil
+	return &Device{Device: &heldDevice{Device: dev, release: release}, Interface: rep.Name, Warnings: rep.Warnings}, nil
+}
+
+// heldDevice is a TUN whose configuration something keeps, a helper or this process, until Close, which releases it once the TUN itself is closed.
+type heldDevice struct {
+	wgtun.Device
+	once    sync.Once
+	release func() error
+}
+
+func (d *heldDevice) Close() error {
+	err := d.Device.Close()
+	var rerr error
+	d.once.Do(func() { rerr = d.release() })
+	return errors.Join(err, rerr)
 }
 
 // openLocal creates and configures the TUN in this process, which must be root.
+// The device keeps the configuration current as the network changes until it is closed, and then undoes what the TUN would leave behind.
 func openLocal(ctx context.Context, cfg Config) (*Device, error) {
 	dev, err := createTUN(createTUNName(cfg), cfg.MTU)
 	if err != nil {
 		return nil, err
 	}
 	name, err := dev.Name()
-	var warnings []string
+	var iface *net.Interface
 	if err == nil {
-		warnings, err = configure(ctx, defaultTools(), name, cfg, runCommand)
+		iface, err = net.InterfaceByName(name)
 	}
 	if err != nil {
 		dev.Close()
 		return nil, err
 	}
-	return &Device{Device: dev, Interface: name, Warnings: warnings}, nil
+	warnings, err := configure(ctx, defaultTools(), name, cfg, runCommand)
+	if err != nil {
+		dev.Close()
+		if uerr := unconfigure(cfg, iface.Index); uerr != nil {
+			err = errors.Join(err, uerr)
+		}
+		return nil, err
+	}
+	stop := follow(defaultTools(), name, cfg, runCommand)
+	release := func() error {
+		stop()
+		return unconfigure(cfg, iface.Index)
+	}
+	return &Device{Device: &heldDevice{Device: dev, release: release}, Interface: name, Warnings: warnings}, nil
 }

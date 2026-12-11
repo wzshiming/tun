@@ -62,3 +62,9 @@ func defaultRun(_ context.Context, argv []string) error {
 	}
 	return fmt.Errorf("tun: unknown step %q", argv)
 }
+
+// follow keeps the configuration of the TUN name current as the network changes, until stop; nothing needs it yet.
+func follow(tools, string, Config, runFunc) (stop func()) { return func() {} }
+
+// unconfigure undoes what the TUN of cfg, of that interface index, would leave behind once closed: nothing, as closing it removes its addresses and routes.
+func unconfigure(Config, int) error { return nil }

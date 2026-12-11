@@ -38,12 +38,23 @@ func Helper(args []string) int {
 	if dev == nil {
 		return 1
 	}
+	// The helper holds the TUN, keeping its configuration as the network changes, until the parent closes the connection, as it does once it closed its own descriptor or exited;
+	// closing the TUN here then removes it, and undoes what it would leave behind.
+	defer func() {
+		if err := dev.Close(); err != nil {
+			fmt.Fprintln(os.Stderr, "tun-helper: close:", err)
+		}
+	}()
 	if err := frame.WriteFile(conn, reply{Name: dev.Interface, Warnings: dev.Warnings}, dev.File()); err != nil {
-		dev.Close()
 		fmt.Fprintln(os.Stderr, "tun-helper: send reply:", err)
 		return 1
 	}
-	// Open closes the connection once it holds the descriptor.
+	conn.SetDeadline(time.Time{})
+	// Nothing here reads the packets, but the device's own goroutines block once its events go unread.
+	go func() {
+		for range dev.Events() {
+		}
+	}()
 	io.Copy(io.Discard, conn)
 	return 0
 }
