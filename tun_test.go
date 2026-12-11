@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/wzshiming/netflow/prefixes"
+	"github.com/wzshiming/tun/internal/unrouted"
 
 	"github.com/wzshiming/tun/internal/engine"
 )
@@ -16,15 +16,15 @@ func TestHelperCommandIsTunHelper(t *testing.T) {
 	}
 }
 
-// TestDefaultConfigIsValid checks that DefaultConfig opens as it is, that it leaves only the blocks of prefixes.NotRouted to the existing routes, private networks captured,
+// TestDefaultConfigIsValid checks that DefaultConfig opens as it is, that it leaves only the blocks of unrouted.Prefixes to the existing routes, private networks captured,
 // and that it captures the NAT64 prefix within them.
 func TestDefaultConfigIsValid(t *testing.T) {
 	cfg := DefaultConfig()
 	if err := engine.Validate(engine.Config(cfg)); err != nil {
 		t.Fatalf("Validate(DefaultConfig()) = %v", err)
 	}
-	if !slices.Equal(cfg.Bypass, prefixes.NotRouted()) || !slices.Equal(cfg.Include, prefixes.NAT64()) {
-		t.Errorf("DefaultConfig() bypasses %v and includes %v, want prefixes.NotRouted and prefixes.NAT64", cfg.Bypass, cfg.Include)
+	if !slices.Equal(cfg.Bypass, unrouted.Prefixes()) || !slices.Equal(cfg.Include, unrouted.NAT64()) {
+		t.Errorf("DefaultConfig() bypasses %v and includes %v, want unrouted.Prefixes and unrouted.NAT64", cfg.Bypass, cfg.Include)
 	}
 	private := netip.MustParseAddr("10.1.2.3")
 	if !slices.ContainsFunc(CaptureRoutes(cfg), func(p netip.Prefix) bool { return p.Contains(private) }) {

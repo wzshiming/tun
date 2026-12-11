@@ -14,7 +14,7 @@ import (
 
 	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/flowlog"
-	"github.com/wzshiming/netflow/prefixes"
+	"github.com/wzshiming/tun/internal/unrouted"
 
 	"github.com/wzshiming/tun/internal/engine"
 	"github.com/wzshiming/tun/internal/stack"
@@ -40,16 +40,16 @@ type Config struct {
 	MTU int `json:"mtu"`
 	// Bypass lists the destinations left to the existing routes.
 	// Nothing else is: a caller that wants loopback, link-local or multicast destinations off the TUN lists them here.
-	// prefixes.NotRouted of package github.com/wzshiming/netflow/prefixes returns the reserved blocks such a caller would list.
+	// DefaultConfig().Bypass holds the blocks such a caller would list: 127.0.0.0/8, 169.254.0.0/16, 224.0.0.0/3, ::/8, fe80::/10 and ff00::/8.
 	// On Linux, where the capture takes only what the main table's default would route, main's narrower routes, such as a LAN's or a VPN's, keep their destinations too.
 	Bypass []netip.Prefix `json:"bypass,omitempty"`
-	// Include lists the destinations within Bypass that are captured all the same, such as prefixes.NAT64 within prefixes.NotRouted.
+	// Include lists the destinations within Bypass that are captured all the same, such as the NAT64 prefixes 64:ff9b::/96 and 64:ff9b:1::/48 within ::/8.
 	// A destination outside Bypass is captured whether listed or not.
 	Include []netip.Prefix `json:"include,omitempty"`
 }
 
 // DefaultConfig returns the Config of a TUN named "tun" with the addresses 198.18.0.1/30, of the benchmarking range of RFC 2544, and fd00:6a77:7761::1/64, a unique local address, an MTU of 1500,
-// and Bypass and Include set to prefixes.NotRouted and prefixes.NAT64: loopback, link-local and multicast destinations, which no route reaches, are left alone, and the NAT64 prefix within them is captured.
+// and Bypass and Include set to the blocks no route reaches and the NAT64 prefixes within them: loopback, link-local and multicast destinations are left alone, and NAT64 is captured.
 // Private and other reserved networks are not bypassed: the TUN takes destinations through routes, and a narrower route, a LAN's or a VPN's, keeps its own by longest prefix match,
 // while one reached only through the default route, such as a private network behind the gateway, goes through the TUN with the rest.
 // The device's own subnets stay reachable through the device whatever Bypass holds.
@@ -59,8 +59,8 @@ func DefaultConfig() Config {
 		Name:      "tun",
 		Addresses: []netip.Prefix{netip.MustParsePrefix("198.18.0.1/30"), netip.MustParsePrefix("fd00:6a77:7761::1/64")},
 		MTU:       1500,
-		Bypass:    prefixes.NotRouted(),
-		Include:   prefixes.NAT64(),
+		Bypass:    unrouted.Prefixes(),
+		Include:   unrouted.NAT64(),
 	}
 }
 
