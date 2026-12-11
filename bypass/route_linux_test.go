@@ -236,7 +236,7 @@ func TestDefaultInterfaceFollowsPolicyRoutingInNetns(t *testing.T) {
 		if err := netlink.AddRoute(index["policy0"], def, 1000); err != nil {
 			t.Errorf("AddRoute(policy0, table 1000): %v", err)
 		}
-		if err := netlink.AddRule(unix.AF_INET, 1000, 100); err != nil {
+		if err := netlink.AddRule(netlink.Rule{Table: 1000, Priority: 100, SuppressPrefixlen: -1}); err != nil {
 			t.Errorf("AddRule: %v", err)
 		}
 		check("with a rule to table 1000", "policy0")

@@ -141,7 +141,7 @@ func TestE2ERootBypassFollowsPolicyRouting(t *testing.T) {
 			if err := netlink.AddRoute(index["policy0"], def, 51820); err != nil {
 				t.Errorf("AddRoute(%s, policy0, table 51820): %v", def, err)
 			}
-			if err := netlink.AddRule(f.family, 51820, 100); err != nil {
+			if err := netlink.AddRule(netlink.Rule{IPv6: f.ipv6, Table: 51820, Priority: 100, SuppressPrefixlen: -1}); err != nil {
 				t.Errorf("AddRule(table 51820): %v", err)
 			}
 			if iface, err := bypass.DefaultInterface(f.ipv6); err != nil || iface.Name != "policy0" {
