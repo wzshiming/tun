@@ -4,9 +4,11 @@ package netlink
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"os"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -152,4 +154,51 @@ func TestAppendAttrPadsAndAttrsReadsBack(t *testing.T) {
 	if len(got) != 2 || got[0] != "1:1" || got[1] != "2:4" {
 		t.Errorf("attrs = %q, want [1:1 2:4], ignoring the truncated tail", got)
 	}
+}
+
+// TestRequestKeepsEveryMessageOfALongDump dumps more links than one receive holds, and checks each message still reads as the link it was:
+// a message must not share the buffer the next receive overwrites.
+func TestRequestKeepsEveryMessageOfALongDump(t *testing.T) {
+	ttInNetns(t, func() {
+		want := map[string]bool{"lo": true}
+		for i := range 60 {
+			name, peer := fmt.Sprintf("tv%d", i), fmt.Sprintf("tw%d", i)
+			if err := AddVeth(name, peer); err != nil {
+				t.Errorf("AddVeth(%s, %s): %v", name, peer, err)
+				return
+			}
+			want[name], want[peer] = true, true
+		}
+		b := make([]byte, unix.SizeofIfInfomsg)
+		b[0] = unix.AF_UNSPEC
+		msgs, err := request(unix.RTM_GETLINK, unix.NLM_F_DUMP, b)
+		if err != nil {
+			t.Errorf("dump links: %v", err)
+			return
+		}
+		got := map[string]int{}
+		size := 0
+		for _, m := range msgs {
+			size += int(m.Header.Len)
+			if m.Header.Type != unix.RTM_NEWLINK || len(m.Data) < unix.SizeofIfInfomsg {
+				continue
+			}
+			for typ, value := range attrs(m.Data[unix.SizeofIfInfomsg:]) {
+				if typ == unix.IFLA_IFNAME {
+					got[strings.TrimRight(string(value), "\x00")]++
+				}
+			}
+		}
+		if size <= 1<<16 {
+			t.Errorf("the dump took %d bytes, want more than one receive of 64 KiB", size)
+		}
+		for name := range want {
+			if got[name] != 1 {
+				t.Errorf("link %s read %d times, want once", name, got[name])
+			}
+		}
+		if len(got) != len(want) {
+			t.Errorf("read %d links, want %d", len(got), len(want))
+		}
+	})
 }
