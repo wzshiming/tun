@@ -32,6 +32,83 @@ func Open(ctx context.Context, cfg Config) (*Device, error) {
 		return openLocal(ctx, cfg)
 	}
 
+	h, err := launchHelper(ctx)
+	if err != nil {
+		return nil, err
+	}
+	conn := h.conn
+	var rep reply
+	var f *os.File
+	conn.SetDeadline(time.Now().Add(relayConnectTimeout))
+	if err = frame.Write(conn, cfg); err == nil {
+		f, err = frame.ReadFile(conn, &rep)
+	}
+	if err == nil && rep.Error != "" {
+		err = errors.New(rep.Error)
+	}
+	if err == nil && f == nil {
+		err = errors.New("reply carries no TUN descriptor")
+	}
+	var dev wgtun.Device
+	if err != nil {
+		if f != nil {
+			f.Close()
+		}
+		err = fmt.Errorf("tun: tun helper: %w", err)
+	} else if dev, err = deviceFromFile(f); err != nil {
+		err = fmt.Errorf("tun: %w", err)
+	} else if !h.stopCancel() {
+		// ctx ended as the helper replied, and the launch with it.
+		dev.Close()
+		err = ctx.Err()
+	}
+	if err != nil {
+		h.abort()
+		return nil, err
+	}
+	conn.SetDeadline(time.Time{})
+	release := func() error {
+		// The helper holds the TUN too: closing the connection has it close its own and undo what it configured, then exit.
+		h.release()
+		return nil
+	}
+	return &Device{Device: &heldDevice{Device: dev, release: release}, Interface: rep.Name, Warnings: rep.Warnings}, nil
+}
+
+// helper is a helper launched as root that connected back.
+type helper struct {
+	conn *net.UnixConn
+	// exited is closed once the helper's launcher returned.
+	exited <-chan struct{}
+	// stopCancel stops ctx from ending the launch, and reports whether it had not yet.
+	stopCancel func() bool
+	lcancel    context.CancelFunc
+}
+
+// abort ends a helper that failed its caller, and waits for it: the helper exits on reading EOF.
+func (h *helper) abort() {
+	h.conn.Close()
+	h.stopCancel()
+	h.lcancel()
+	<-h.exited
+}
+
+// release ends a helper that did what it was asked, giving it helperExitTimeout to undo what it holds.
+func (h *helper) release() {
+	h.conn.Close()
+	timer := time.NewTimer(helperExitTimeout)
+	defer timer.Stop()
+	select {
+	case <-h.exited:
+	case <-timer.C:
+	}
+	h.stopCancel()
+	h.lcancel()
+}
+
+// launchHelper launches HelperCommand as root, prompting for the privileges, with the socket it is to connect to and then args, and waits for it to connect.
+// Until the caller's stopCancel, ctx ending ends the launch and with it the prompt.
+func launchHelper(ctx context.Context, args ...string) (*helper, error) {
 	dir, err := os.MkdirTemp("", "tun-helper-")
 	if err == nil && len(dir+"/s") > 100 {
 		os.Remove(dir)
@@ -67,10 +144,10 @@ func Open(ctx context.Context, cfg Config) (*Device, error) {
 		}
 	}
 
-	// Until the helper holds the TUN, ctx ending ends the launch and with it the prompt; from then on the helper outlives ctx, and the device's Close ends it.
+	// The helper outlives ctx once the caller stops ctx from ending the launch, as Open does when the helper holds the TUN.
 	lctx, lcancel := context.WithCancel(context.WithoutCancel(ctx))
 	stopCancel := context.AfterFunc(ctx, lcancel)
-	proc, err := hook.Launch(lctx, exe, []string{HelperCommand, sock})
+	proc, err := hook.Launch(lctx, exe, append([]string{HelperCommand, sock}, args...))
 	if err != nil {
 		stopCancel()
 		lcancel()
@@ -109,60 +186,16 @@ func Open(ctx context.Context, cfg Config) (*Device, error) {
 		return nil, fmt.Errorf("tun: waiting for the tun helper: %w", err)
 	}
 
+	h := &helper{conn: conn, exited: exited, stopCancel: stopCancel, lcancel: lcancel}
 	uid, err := peercred.UID(conn)
 	if err == nil && uid != 0 {
 		err = fmt.Errorf("peer runs as uid %d, not root", uid)
 	}
-	var rep reply
-	var f *os.File
-	if err == nil {
-		conn.SetDeadline(time.Now().Add(relayConnectTimeout))
-		if err = frame.Write(conn, cfg); err == nil {
-			f, err = frame.ReadFile(conn, &rep)
-		}
-		if err == nil && rep.Error != "" {
-			err = errors.New(rep.Error)
-		}
-		if err == nil && f == nil {
-			err = errors.New("reply carries no TUN descriptor")
-		}
-	}
-	os.RemoveAll(dir)
-	var dev wgtun.Device
 	if err != nil {
-		if f != nil {
-			f.Close()
-		}
-		err = fmt.Errorf("tun: tun helper: %w", err)
-	} else if dev, err = deviceFromFile(f); err != nil {
-		err = fmt.Errorf("tun: %w", err)
-	} else if !stopCancel() {
-		// ctx ended as the helper replied, and the launch with it.
-		dev.Close()
-		err = ctx.Err()
+		h.abort()
+		return nil, fmt.Errorf("tun: tun helper: %w", err)
 	}
-	if err != nil {
-		// The helper exits on reading EOF.
-		conn.Close()
-		stopCancel()
-		lcancel()
-		<-exited
-		return nil, err
-	}
-	conn.SetDeadline(time.Time{})
-	release := func() error {
-		// The helper holds the TUN too: closing the connection has it close its own and undo what it configured, then exit.
-		conn.Close()
-		timer := time.NewTimer(helperExitTimeout)
-		defer timer.Stop()
-		select {
-		case <-exited:
-		case <-timer.C:
-		}
-		lcancel()
-		return nil
-	}
-	return &Device{Device: &heldDevice{Device: dev, release: release}, Interface: rep.Name, Warnings: rep.Warnings}, nil
+	return h, nil
 }
 
 // heldDevice is a TUN whose configuration something keeps, a helper or this process, until Close, which releases it once the TUN itself is closed.

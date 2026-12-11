@@ -11,6 +11,7 @@ import (
 	"github.com/wzshiming/elevate"
 	wgtun "golang.zx2c4.com/wireguard/tun"
 
+	"github.com/wzshiming/netflow/prefixes"
 	"github.com/wzshiming/tun/routes"
 )
 
@@ -115,7 +116,7 @@ func CaptureRoutes(cfg Config) []netip.Prefix {
 
 // bypassed returns the destinations left to the existing routes: Bypass less Include.
 func (cfg Config) bypassed() []netip.Prefix {
-	return routes.Less(cfg.Bypass, cfg.Include)
+	return prefixes.Difference(cfg.Bypass, cfg.Include)
 }
 
 // installRoutes returns the routes Open adds to the TUN: CaptureRoutes with the subnets of Addresses left in, which saves the routes carving them out takes.

@@ -21,16 +21,18 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/wzshiming/netflow"
+	"github.com/wzshiming/netflow/defaultroute"
+	"github.com/wzshiming/netflow/flowlog"
+	"github.com/wzshiming/netflow/handler/dns"
+	"github.com/wzshiming/netflow/handler/icmp"
+	"github.com/wzshiming/netflow/handler/tcp"
+	"github.com/wzshiming/netflow/handler/udp"
+	"github.com/wzshiming/netflow/tracker"
 	"github.com/wzshiming/tun"
 	"github.com/wzshiming/tun/bypass"
-	"github.com/wzshiming/tun/flow"
-	"github.com/wzshiming/tun/flow/flowlog"
 	"github.com/wzshiming/tun/routes"
 	"github.com/wzshiming/tun/stack"
-	"github.com/wzshiming/tun/stack/dns"
-	"github.com/wzshiming/tun/stack/icmp"
-	"github.com/wzshiming/tun/stack/tcp"
-	"github.com/wzshiming/tun/stack/udp"
 )
 
 type prefixes []netip.Prefix
@@ -112,6 +114,8 @@ type settings struct {
 	readyPort uint
 	// resetOnChange closes the relayed connections of a family when its default interface changes.
 	resetOnChange bool
+	// clean removes what an earlier run left behind and exits.
+	clean bool
 }
 
 func main() {
@@ -158,9 +162,15 @@ func main() {
 	flag.IntVar(&s.stack.MaxICMPSessions, "max-icmp-sessions", 0, "most ICMP echo sessions live at once, the idlest ending for one more (0 means 1024, negative no limit)")
 	flag.UintVar(&s.readyPort, "ready-port", 80, "port of the ready page, 0 to serve none")
 	flag.BoolVar(&s.resetOnChange, "reset-on-change", true, "close the TCP connections and UDP sessions of a family when its default interface changes, so that clients reconnect through the new one at once rather than hang until they time out")
+	flag.BoolVar(&s.clean, "clean", false, "remove what an earlier run that was killed left behind, the policy rules of its -addr on Linux, and exit")
 	flag.Parse()
 	if s.readyPort > 65535 {
 		fmt.Fprintf(os.Stderr, "tun: -ready-port %d is not a number from 0 to 65535\n", s.readyPort)
+		os.Exit(2)
+	}
+	if flag.NArg() != 0 {
+		fmt.Fprintf(os.Stderr, "tun: unexpected argument %q\n", flag.Arg(0))
+		flag.Usage()
 		os.Exit(2)
 	}
 	if len(addrs) == 0 {
@@ -170,8 +180,10 @@ func main() {
 	cfg.Bypass = bypassed.get()
 	cfg.Include = included.get()
 	s.stack.MTU = cfg.MTU
+	s.stack.Logger = log.Default()
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// SIGHUP is sent when the terminal goes away; a process that died of it would not close the device, nor say the interface is down.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 
 	if err := run(ctx, s); err != nil {
@@ -187,6 +199,13 @@ func main() {
 
 func run(ctx context.Context, s settings) error {
 	cfg := s.tun
+	if s.clean {
+		if err := tun.Clean(ctx, cfg); err != nil {
+			return err
+		}
+		log.Printf("nothing of an earlier run is left")
+		return nil
+	}
 	dev, err := tun.Open(ctx, cfg)
 	if err != nil {
 		return err
@@ -210,10 +229,12 @@ func run(ctx context.Context, s settings) error {
 	}
 
 	listen := bypass.NewListenConfig(capture)
-	relayed := &tracker{Dialer: bypass.NewDialer(capture), ListenConfig: listen}
-	dialer := &flowlog.Dialer{Dialer: relayed, ListenConfig: relayed}
-	watchDefaultInterface(ctx, relayed, s.resetOnChange)
-	err = stack.Serve(ctx, dev.Device, newHandler(dialer, listen, s), s.stack)
+	// The conns are those of package bypass, bound to the default interface; the tracker keeps them, to close them with their network, and each that fails to open is logged.
+	var relayed tracker.Tracker
+	dial := relayed.DialContext(flowlog.DialContext(bypass.NewDialer(capture).DialContext, nil))
+	listenPacket := relayed.ListenPacket(flowlog.ListenPacket(listen.ListenPacket, nil))
+	watchDefaultInterface(ctx, &relayed, s.resetOnChange)
+	err = stack.Serve(ctx, dev.Device, newHandler(dial, listenPacket, listen, s), s.stack)
 	if ctx.Err() != nil {
 		log.Printf("interface %s down", dev.Interface)
 		return nil
@@ -221,10 +242,10 @@ func run(ctx context.Context, s settings) error {
 	return err
 }
 
-// watchDefaultInterface logs each change of a family's default interface for as long as ctx lasts, and if reset, closes the conns of relayed of that family,
+// watchDefaultInterface logs each change of a network's default interface for as long as ctx lasts, and if reset, closes the conns of relayed of that network,
 // which stay bound to the old interface.
-func watchDefaultInterface(ctx context.Context, relayed *tracker, reset bool) {
-	changes, err := bypass.Watch(ctx)
+func watchDefaultInterface(ctx context.Context, relayed *tracker.Tracker, reset bool) {
+	changes, err := defaultroute.Watch(ctx)
 	if err != nil {
 		log.Printf("warning: not watching default interface changes: %v", err)
 		return
@@ -235,32 +256,31 @@ func watchDefaultInterface(ctx context.Context, relayed *tracker, reset bool) {
 				log.Printf("%s", c)
 				continue
 			}
-			log.Printf("%s: closed %d connections and sessions", c, relayed.closeFamily(c.IPv6))
+			n, _ := relayed.CloseNetwork(c.Network)
+			log.Printf("%s: closed %d connections and sessions", c, n)
 		}
 	}()
 }
 
-// newHandler relays every flow through dialer, UDP full cone through its ListenPacket, and ICMP echo through sockets of icmpListen, and answers the DNS queries to port 53, of UDP and of TCP, as a mirror of the server they are addressed to, or of s.dnsTargets if any, which it asks over TCP.
-// It logs every flow, whichever handler serves it, and through dialer each dial and listen that fails.
+// newHandler relays every flow through dial, UDP full cone through listen, and ICMP echo through sockets of icmpListen, and answers the DNS queries to port 53, of UDP and of TCP, as a mirror of the server they are addressed to, or of s.dnsTargets if any, which it asks over TCP.
+// It logs every flow, whichever handler serves it; dial and listen log what they fail to open.
 // It answers itself the ICMP echo to the addresses of the TUN device, which an OS that routes them into the device expects to be there.
 // It serves the ready page at s.readyPort, unless 0, of readyAddrs of those addresses.
-func newHandler(dialer *flowlog.Dialer, icmpListen *net.ListenConfig, s settings) flow.Handler {
+func newHandler(dial netflow.DialFunc, listen netflow.ListenPacketFunc, icmpListen *net.ListenConfig, s settings) netflow.Handler {
 	addresses := s.tun.Addresses
-	m := flow.NewMux()
-	m.Handle("icmp", "", &icmp.Handler{ListenConfig: icmpListen, Idle: s.icmpIdle})
+	m := netflow.NewServeMux()
+	m.Handle("icmp", "", &icmp.Handler{ListenConfig: icmpListen, IdleTimeout: s.icmpIdle})
 	for _, address := range addresses {
-		m.Handle("icmp", address.Addr().String(), icmp.Echo{Idle: s.icmpIdle})
+		m.Handle("icmp", address.Addr().String(), icmp.Echo{IdleTimeout: s.icmpIdle})
 	}
-	m.Handle("tcp", "", &tcp.Handler{Dialer: dialer, HalfCloseIdle: s.tcpHalfCloseIdle})
-	m.Handle("udp", "", &udp.Handler{Dialer: dialer, ListenConfig: dialer, Idle: s.udpIdle})
-	// The two servers below serve their listeners for as long as the process runs.
-	mirror := &dns.Handler{Dialer: dialer, Upstreams: s.dnsTargets, FailedFor: s.dnsFailedFor, Idle: s.dnsIdle, CacheSize: s.dnsCacheSize, Stale: s.dnsStale}
-	queries := flow.NewListener()
-	m.Handle("udp", ":53", queries)
-	m.Handle("tcp", ":53", queries)
-	go mirror.Serve(queries)
+	m.Handle("tcp", "", &tcp.Handler{DialContext: dial, HalfCloseTimeout: s.tcpHalfCloseIdle})
+	m.Handle("udp", "", &udp.Handler{DialContext: dial, ListenPacket: listen, IdleTimeout: s.udpIdle})
+	mirror := &dns.Handler{DialContext: dial, Upstreams: s.dnsTargets, FailTimeout: s.dnsFailedFor, IdleTimeout: s.dnsIdle, CacheSize: s.dnsCacheSize, MaxStale: s.dnsStale}
+	m.Handle("udp", ":53", mirror)
+	m.Handle("tcp", ":53", mirror)
+	// The server below serves its listener for as long as the process runs.
 	if addrs := readyAddrs(addresses); len(addrs) > 0 && s.readyPort != 0 {
-		ready := flow.NewListener()
+		ready := netflow.NewListener()
 		for _, addr := range addrs {
 			m.Handle("tcp", netip.AddrPortFrom(addr, uint16(s.readyPort)).String(), ready)
 		}

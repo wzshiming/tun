@@ -9,13 +9,14 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/wzshiming/netflow/defaultroute"
 	"github.com/wzshiming/tun/bypass"
 )
 
 func TestE2EBypassBindsUDPToIPv4DefaultInterface(t *testing.T) {
 	ttGate(t)
-	iface, err := bypass.DefaultInterface(false)
-	if errors.Is(err, bypass.ErrNoDefaultRoute) {
+	iface, err := defaultroute.Interface("ip4")
+	if errors.Is(err, defaultroute.ErrNoDefaultRoute) {
 		t.Skip("no IPv4 default route on this host")
 	}
 	if err != nil {
@@ -36,8 +37,8 @@ func TestE2EBypassBindsUDPToIPv4DefaultInterface(t *testing.T) {
 
 func TestE2EBypassListenConfigBindsUDPToIPv4DefaultInterface(t *testing.T) {
 	ttGate(t)
-	iface, err := bypass.DefaultInterface(false)
-	if errors.Is(err, bypass.ErrNoDefaultRoute) {
+	iface, err := defaultroute.Interface("ip4")
+	if errors.Is(err, defaultroute.ErrNoDefaultRoute) {
 		t.Skip("no IPv4 default route on this host")
 	}
 	if err != nil {

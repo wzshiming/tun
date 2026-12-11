@@ -17,6 +17,7 @@ import (
 
 	"github.com/wzshiming/elevate"
 
+	"github.com/wzshiming/netflow/defaultroute"
 	"github.com/wzshiming/tun"
 	"github.com/wzshiming/tun/bypass"
 	"github.com/wzshiming/tun/internal/hook"
@@ -167,7 +168,7 @@ func TestE2ERoot(t *testing.T) {
 	if !hook.IsElevated() {
 		t.Skip("needs root")
 	}
-	phys, err := bypass.DefaultInterface(false)
+	phys, err := defaultroute.Interface("ip4")
 	if err != nil {
 		t.Skipf("no IPv4 default route for the bypass dialer: %v", err)
 	}

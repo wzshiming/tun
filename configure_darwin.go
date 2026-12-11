@@ -109,6 +109,9 @@ func ensureScoped(ctx context.Context, route string, run runFunc, def gatewayRou
 	return argv, err
 }
 
+// followSettle is how long a burst of route events must go quiet before the configuration is checked against the routes again.
+var followSettle = 200 * time.Millisecond
+
 // follow keeps the scoped default route configure added in step with the default route as the network changes, as when another Wi-Fi network or interface takes over,
 // until the stop it returns: once each burst of routing socket messages settles, it ensures the scoped default for the default route then, unless the routing table holds it.
 func follow(t tools, _ string, cfg Config, run runFunc) (stop func()) {

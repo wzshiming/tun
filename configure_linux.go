@@ -225,7 +225,8 @@ func unconfigure(cfg Config, index int) error {
 		if rule.shared && inUse[rule.v6] || !rule.shared && held[r.Src.Addr()] {
 			continue
 		}
-		if err := netlink.DeleteRule(r); err != nil && !errors.Is(err, unix.ENOENT) {
+		// A kernel without the rule's family holds no rule of it.
+		if err := netlink.DeleteRule(r); err != nil && !errors.Is(err, unix.ENOENT) && !errors.Is(err, unix.EAFNOSUPPORT) {
 			errs = append(errs, fmt.Errorf("tun: delete rule %q: %w", rule.argv, err))
 		}
 	}

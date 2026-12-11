@@ -4,9 +4,6 @@ package tun
 
 import "time"
 
-// followSettle is how long a burst of route events must go quiet before the configuration is checked against the routes again.
-var followSettle = 200 * time.Millisecond
-
 // settled calls check once each burst of the events wait returns has been quiet for d, until wait fails.
 func settled(wait func() error, d time.Duration, check func()) {
 	events := make(chan struct{}, 1)

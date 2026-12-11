@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/wzshiming/netflow/defaultroute"
 	"github.com/wzshiming/tun/bypass"
 	"github.com/wzshiming/tun/internal/hook"
 	"github.com/wzshiming/tun/internal/netlink"
@@ -67,7 +68,7 @@ func watchChild(t *testing.T) {
 		t.Fatalf("AddRoute(%s, main0): %v", def, err)
 	}
 
-	changes, err := bypass.Watch(t.Context())
+	changes, err := defaultroute.Watch(t.Context())
 	if err != nil {
 		t.Fatalf("Watch: %v", err)
 	}
@@ -99,7 +100,7 @@ func watchChild(t *testing.T) {
 				t.Fatal("Watch closed its channel")
 			}
 			t.Logf("%s after %s", c, time.Since(start).Round(time.Millisecond))
-			if c.IPv6 {
+			if c.Network != "ip4" {
 				continue
 			}
 			if c.Old == nil || c.Old.Name != "main0" || c.New == nil || c.New.Name != "policy0" {
