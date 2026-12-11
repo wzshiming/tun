@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wzshiming/tun/flow"
@@ -24,15 +25,19 @@ type Handler struct {
 	Dialer flow.Dialer
 	// ListenConfig, when set, relays a session full cone: through one socket from its ListenPacket, to every target, delivering datagrams from any source.
 	ListenConfig flow.ListenConfig
-	// Idle ends a session after this long without datagrams either way to any target; 0 means 60s.
+	// Idle ends a session after this long without datagrams either way to any target, and drops a target dialled through Dialer after this long without datagrams either way to it; 0 means 60s.
 	Idle time.Duration
 	// QueueLen is how many datagrams a target dialled through Dialer holds while it dials or sends; more are dropped. 0 means 64.
 	QueueLen int
+	// MaxTargets is how many targets a session relayed through Dialer may hold at once; a datagram to one more drops the target whose last datagram, either way, is the oldest.
+	// 0 means 256, a negative value no limit.
+	MaxTargets int
 }
 
 // ServeFlow accepts a UDP session and relays it until it idles, its conn fails or ctx ends, and then closes the session and every dialled conn or socket.
 // With ListenConfig set, it listens on one "udp4" or "udp6" socket, by the client's family, which sends the session's datagrams to their targets and returns every datagram it receives from its source; a failed listen ends the session.
 // Without ListenConfig, each target it sends to gets its own dialled conn, its datagrams relayed one for one and the replies sent back from that target; a failed dial or conn drops that target's datagrams until the next one dials again.
+// A session holds at most MaxTargets such targets, dropping the idlest for one more, and drops a target idle for Idle; a dropped target's conn is closed, a dial of it still under way has its ctx ended, and its next datagram dials again.
 // It uses such a dialled conn as a datagram conn: one Write per datagram, each Read taken as one reply into a buffer that holds any datagram, 65535 bytes, and Close; it calls no other method.
 func (h *Handler) ServeFlow(ctx context.Context, f flow.Flow) {
 	if f.Network() != "udp" {
@@ -49,7 +54,9 @@ func (h *Handler) ServeFlow(ctx context.Context, f flow.Flow) {
 		h.serveCone(ctx, conn, f.Client())
 		return
 	}
-	relaySession(ctx, conn, h.idle(), h.queueLen(), func(target string) (net.Conn, error) { return h.Dialer.DialContext(ctx, "udp", target) })
+	relaySession(ctx, conn, h.idle(), h.queueLen(), h.maxTargets(), func(ctx context.Context, target string) (net.Conn, error) {
+		return h.Dialer.DialContext(ctx, "udp", target)
+	})
 }
 
 func (h *Handler) idle() time.Duration {
@@ -61,6 +68,10 @@ func (h *Handler) queueLen() int {
 		return h.QueueLen
 	}
 	return relayQueueLen
+}
+
+func (h *Handler) maxTargets() int {
+	return cmp.Or(h.MaxTargets, relayMaxTargets)
 }
 
 // serveCone relays conn, the session of client, through one socket from h.ListenConfig until conn or the socket fails, ctx ends or the session idles.
@@ -116,15 +127,20 @@ func relayPackets(src, dst net.PacketConn, touch func()) {
 // relayQueueLen is the default of Handler.QueueLen.
 const relayQueueLen = 64
 
+// relayMaxTargets is the default of Handler.MaxTargets.
+const relayMaxTargets = 256
+
 // relaySession sends each datagram of conn, a UDP session's, to the remote dial opened for its target on the target's first datagram, and each remote's replies back from its target, until conn fails, ctx ends or idleFor passes without a datagram either way; it then closes conn and every remote.
 // Each target dials and sends on its own goroutine, so a slow one delays no other; a remote failing to dial, send or receive is dropped alone, and its target's next datagram dials again.
 // A target holds queueLen datagrams while it dials or sends; more are dropped.
-func relaySession(ctx context.Context, conn net.Conn, idleFor time.Duration, queueLen int, dial func(target string) (net.Conn, error)) {
+// A target is dropped as well once idleFor passes without a datagram either way to it, and, when the session holds maxTargets and a datagram arrives for one more, if its last datagram is the oldest; a negative maxTargets is no limit.
+// dial's ctx ends once its target is dropped.
+func relaySession(ctx context.Context, conn net.Conn, idleFor time.Duration, queueLen, maxTargets int, dial func(ctx context.Context, target string) (net.Conn, error)) {
 	pc, ok := conn.(net.PacketConn)
 	if !ok {
 		return
 	}
-	s := &sessionRelay{conn: pc, dial: dial, queueLen: queueLen, targets: make(map[netip.AddrPort]*sessionTarget)}
+	s := &sessionRelay{ctx: ctx, conn: pc, dial: dial, idleFor: idleFor, queueLen: queueLen, maxTargets: maxTargets, targets: make(map[netip.AddrPort]*sessionTarget)}
 	stop := context.AfterFunc(ctx, s.end)
 	defer stop()
 	touch, stopIdle := idle.After(idleFor, s.end)
@@ -136,11 +152,19 @@ func relaySession(ctx context.Context, conn net.Conn, idleFor time.Duration, que
 }
 
 type sessionRelay struct {
+	// ctx is the session's; each target's derives from it.
+	ctx   context.Context
 	conn  net.PacketConn
-	dial  func(target string) (net.Conn, error)
+	dial  func(ctx context.Context, target string) (net.Conn, error)
 	touch func()
+	// idleFor is how long a target may go without a datagram either way.
+	idleFor time.Duration
 	// queueLen is how many datagrams each target holds.
 	queueLen int
+	// maxTargets is how many targets may be live at once; negative means no limit.
+	maxTargets int
+	// clock ticks at each datagram relayed either way.
+	clock atomic.Uint64
 
 	mu      sync.Mutex
 	ended   bool
@@ -151,10 +175,16 @@ type sessionRelay struct {
 // sessionTarget is one target of a session: the datagrams queued for it and, once dialled, its remote.
 type sessionTarget struct {
 	queue chan []byte
-	// done is closed when the target is dropped; remote and closed are guarded by sessionRelay.mu.
-	done   chan struct{}
+	// ctx ends when the target is dropped; remote and closed are guarded by sessionRelay.mu.
+	ctx    context.Context
+	cancel context.CancelFunc
 	remote net.Conn
 	closed bool
+	// active is the tick of the session's clock at the target's last datagram, either way.
+	active atomic.Uint64
+	// touchIdle restarts the time the target may idle, and stopIdle ends it.
+	touchIdle func()
+	stopIdle  func() bool
 }
 
 func (s *sessionRelay) relayQueries() {
@@ -180,6 +210,7 @@ func (s *sessionRelay) relayQueries() {
 }
 
 // target returns the session's target at addr, starting it if new; nil once the session ended.
+// A new target beyond maxTargets first drops the one whose last datagram is the oldest. Finding it looks at every target, which only a target beyond the limit pays for.
 func (s *sessionRelay) target(addr netip.AddrPort) *sessionTarget {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -187,9 +218,26 @@ func (s *sessionRelay) target(addr netip.AddrPort) *sessionTarget {
 		return nil
 	}
 	if tg, ok := s.targets[addr]; ok {
+		tg.active.Store(s.clock.Add(1))
 		return tg
 	}
-	tg := &sessionTarget{queue: make(chan []byte, s.queueLen), done: make(chan struct{})}
+	if s.maxTargets > 0 && len(s.targets) >= s.maxTargets {
+		var (
+			idlest  netip.AddrPort
+			evicted *sessionTarget
+		)
+		for a, tg := range s.targets {
+			if evicted == nil || tg.active.Load() < evicted.active.Load() {
+				idlest, evicted = a, tg
+			}
+		}
+		delete(s.targets, idlest)
+		evicted.close()
+	}
+	ctx, cancel := context.WithCancel(s.ctx)
+	tg := &sessionTarget{queue: make(chan []byte, s.queueLen), ctx: ctx, cancel: cancel}
+	tg.active.Store(s.clock.Add(1))
+	tg.touchIdle, tg.stopIdle = idle.After(s.idleFor, func() { s.drop(addr, tg) })
 	s.targets[addr] = tg
 	s.workers.Go(func() { s.relayTarget(addr, tg) })
 	return tg
@@ -197,7 +245,7 @@ func (s *sessionRelay) target(addr netip.AddrPort) *sessionTarget {
 
 // relayTarget dials tg's remote and sends it tg's queued datagrams until tg is dropped.
 func (s *sessionRelay) relayTarget(addr netip.AddrPort, tg *sessionTarget) {
-	remote, err := s.dial(addr.String())
+	remote, err := s.dial(tg.ctx, addr.String())
 	if err != nil {
 		s.drop(addr, tg)
 		return
@@ -214,8 +262,8 @@ func (s *sessionRelay) relayTarget(addr netip.AddrPort, tg *sessionTarget) {
 				s.drop(addr, tg)
 				return
 			}
-			s.touch()
-		case <-tg.done:
+			s.touched(tg)
+		case <-tg.ctx.Done():
 			return
 		}
 	}
@@ -244,8 +292,15 @@ func (s *sessionRelay) relayReplies(addr netip.AddrPort, tg *sessionTarget, remo
 		if _, err := s.conn.WriteTo(buf[:n], src); err != nil {
 			return
 		}
-		s.touch()
+		s.touched(tg)
 	}
+}
+
+// touched marks a datagram relayed to or from tg: tg is now the session's target most recently active, as it is at each datagram arriving for it, and it and the session idle anew.
+func (s *sessionRelay) touched(tg *sessionTarget) {
+	tg.active.Store(s.clock.Add(1))
+	tg.touchIdle()
+	s.touch()
 }
 
 func (s *sessionRelay) drop(addr netip.AddrPort, tg *sessionTarget) {
@@ -257,13 +312,14 @@ func (s *sessionRelay) drop(addr netip.AddrPort, tg *sessionTarget) {
 	tg.close()
 }
 
-// close stops tg and closes its remote; the caller holds sessionRelay.mu.
+// close stops tg, ending the ctx of its dial, and closes its remote; the caller holds sessionRelay.mu.
 func (tg *sessionTarget) close() {
 	if tg.closed {
 		return
 	}
 	tg.closed = true
-	close(tg.done)
+	tg.stopIdle()
+	tg.cancel()
 	if tg.remote != nil {
 		tg.remote.Close()
 	}

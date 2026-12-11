@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"sync"
 	"testing"
 	"time"
 )
@@ -448,20 +449,146 @@ func TestSymmetricFullQueueDropsInsteadOfDelayingOtherTargets(t *testing.T) {
 	}
 }
 
-func TestSymmetricIdleCountsForTheWholeSession(t *testing.T) {
-	const idle = 300 * time.Millisecond
+func TestSymmetricIdleTargetClosesWhileSessionLives(t *testing.T) {
+	const idle = 500 * time.Millisecond
 	fam := udpFamilies[0]
-	env, _, first, second := udpRelayTwoTargets(t, relayModes[0], idle)
+	env, opener, first, second := udpRelayTwoTargets(t, relayModes[0], idle)
 	for end := time.Now().Add(3 * idle); time.Now().Before(end); time.Sleep(idle / 5) {
 		env.sendTo([]byte("keep"), fam.first)
 		first.recv(t)
-		select {
-		case <-second.gone():
-			t.Fatalf("second target's socket closed while datagrams flowed to the first every %v, want Handler.Idle %v to count for the whole session", idle/5, idle)
-		default:
-		}
 	}
-	udpRelayExpectClosed(t, second, "second target once the session idled")
+	if !closed(second.gone()) {
+		t.Fatalf("second target's socket still open after %v without a datagram, want Handler.Idle %v to close it while datagrams flow to the first", 3*idle, idle)
+	}
+	if closed(first.gone()) || closed(env.done) {
+		t.Fatalf("first target's socket closed or session ended while datagrams flowed to it every %v, want only the idle target dropped", idle/5)
+	}
+	env.sendTo([]byte("redial"), fam.second)
+	if got := opener.next(t, env).recv(t); string(got) != "redial" {
+		t.Fatalf("redialled second target got %q, want %q", got, "redial")
+	}
+}
+
+func TestSymmetricTargetBeyondMaxTargetsDropsTheOneIdleLongest(t *testing.T) {
+	fam := udpFamilies[0]
+	third := netip.MustParseAddrPort("10.0.0.11:7000")
+	env, dialer := udpRelayServe(t, &Handler{MaxTargets: 2}, fam.first.String())
+	open := func(to netip.AddrPort) *udpRelayTarget {
+		t.Helper()
+		env.sendTo([]byte("open"), to)
+		target := dialer.next(t, env)
+		if got := target.recv(t); string(got) != "open" {
+			t.Fatalf("target %v got %q, want %q", to, got, "open")
+		}
+		return target
+	}
+	first, second := open(fam.first), open(fam.second)
+	// first is now the target heard from last, so second is the idle one.
+	env.sendTo([]byte("again"), fam.first)
+	first.recv(t)
+	open(third)
+	select {
+	case <-second.gone():
+	case <-time.After(testWait):
+		t.Fatalf("second target's socket still open %v after a third target with MaxTargets 2, want the target idle longest dropped", testWait)
+	}
+	if closed(first.gone()) {
+		t.Fatal("first target's socket closed, want only the target idle longest dropped")
+	}
+	env.sendTo([]byte("still"), fam.first)
+	if got := first.recv(t); string(got) != "still" {
+		t.Fatalf("first target got %q, want %q on its socket kept open", got, "still")
+	}
+	env.sendTo([]byte("redial"), fam.second)
+	if got := dialer.next(t, env).recv(t); string(got) != "redial" {
+		t.Fatalf("redialled second target got %q, want %q", got, "redial")
+	}
+	if dials := dialer.recorded(); len(dials) != 4 || dials[3].address != fam.second.String() {
+		t.Fatalf("dialer.DialContext calls %+v, want a fourth dial to %v", dials, fam.second)
+	}
+}
+
+// heldDialer holds every dial until its ctx ends and then reports its address on ended.
+type heldDialer struct{ started, ended chan string }
+
+func (d heldDialer) DialContext(ctx context.Context, _, address string) (net.Conn, error) {
+	d.started <- address
+	<-ctx.Done()
+	d.ended <- address
+	return nil, ctx.Err()
+}
+
+func TestSymmetricDroppedTargetEndsItsDial(t *testing.T) {
+	fam := udpFamilies[0]
+	d := heldDialer{started: make(chan string, 4), ended: make(chan string, 4)}
+	env := testServe(t, &Handler{Dialer: d, MaxTargets: 1}, fam.client, fam.first)
+	env.sendTo([]byte("to first"), fam.first)
+	if got := testReceive(t, d.started, "the dial of the first target"); got != fam.first.String() {
+		t.Fatalf("first dial to %s, want %v", got, fam.first)
+	}
+	env.sendTo([]byte("to second"), fam.second)
+	if got := testReceive(t, d.ended, "the ctx of the first target's dial ending once a second target took its place"); got != fam.first.String() {
+		t.Fatalf("the dial to %s had its ctx ended, want that of the dropped target %v", got, fam.first)
+	}
+}
+
+// sinkDialer answers each dial whose ctx has not ended with a conn that takes every Write and never answers, and counts the dials and the conns still open.
+type sinkDialer struct {
+	mu          sync.Mutex
+	dials, open int
+}
+
+func (d *sinkDialer) DialContext(ctx context.Context, _, _ string) (net.Conn, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.dials++
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	d.open++
+	return sinkConn{&stalledConn{writing: make(chan struct{}), closed: make(chan struct{})}, d}, nil
+}
+
+func (d *sinkDialer) counts() (dials, open int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.dials, d.open
+}
+
+type sinkConn struct {
+	*stalledConn
+	dialer *sinkDialer
+}
+
+func (c sinkConn) Write(b []byte) (int, error) { return len(b), nil }
+
+func (c sinkConn) Close() error {
+	c.closeOnce.Do(func() {
+		close(c.closed)
+		c.dialer.mu.Lock()
+		c.dialer.open--
+		c.dialer.mu.Unlock()
+	})
+	return nil
+}
+
+func TestSymmetricManyTargetsKeepOnlyMaxTargetsConnsOpen(t *testing.T) {
+	const targets, limit = 2000, 16
+	fam := udpFamilies[0]
+	d := &sinkDialer{}
+	env := testServe(t, &Handler{Dialer: d, MaxTargets: limit}, fam.client, fam.first)
+	for i := range targets {
+		env.sendTo([]byte("query"), netip.AddrPortFrom(netip.AddrFrom4([4]byte{10, 1, byte(i >> 8), byte(i)}), 6881))
+	}
+	waitFor(t, func() bool {
+		dials, open := d.counts()
+		return dials == targets && open == limit
+	}, fmt.Sprintf("one session's datagrams to %d targets leaving the conns of the last MaxTargets %d open", targets, limit))
+	env.cancel()
+	env.waitDone(t, testStopBound, "its ctx ended")
+	if _, open := d.counts(); open != 0 {
+		t.Fatalf("%d dialled conns open after the session ended, want none", open)
+	}
 }
 
 func TestSessionIdleClosesEverySocket(t *testing.T) {
