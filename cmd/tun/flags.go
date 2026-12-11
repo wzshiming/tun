@@ -1,3 +1,5 @@
+// The flags of this file are those tun and tproxy share: the file is the same in both commands, and a change to it is made to both.
+
 package main
 
 import (
@@ -13,81 +15,71 @@ import (
 	"github.com/wzshiming/netflow/relay"
 )
 
-// addrList is the -addr flag: a list of prefixes, one per value.
-type addrList []netip.Prefix
-
-func (p *addrList) String() string {
-	s := make([]string, len(*p))
-	for i, v := range *p {
-		s[i] = v.String()
-	}
-	return strings.Join(s, ",")
-}
-
-func (p *addrList) Set(v string) error {
-	prefix, err := netip.ParsePrefix(v)
-	if err != nil {
-		return err
-	}
-	*p = append(*p, prefix)
-	return nil
-}
-
-// prefixList is the -bypass and -include flags: a list of prefixes that is its defaults until a flag sets it.
-// Each value is a comma-separated list of CIDR prefixes, of IP addresses, each for itself alone, or "default" for the defaults; an empty value adds nothing, so that a list given only empty values is empty.
-type prefixList struct {
-	defaults []netip.Prefix
-	list     []netip.Prefix
+// list is a flag of a list that is its defaults until a flag sets it.
+// Each value is a comma-separated list of items, or "default" for the defaults; an empty value adds nothing, so that a list given only empty values is empty.
+type list[T any] struct {
+	defaults []T
+	list     []T
 	set      bool
+	parse    func(string) (T, error)
 }
 
-func newPrefixList(defaults []netip.Prefix) *prefixList {
-	return &prefixList{defaults: slices.Clone(defaults)}
+// newPrefixList returns a list of CIDR prefixes and IP addresses, each for itself alone.
+func newPrefixList(defaults []netip.Prefix) *list[netip.Prefix] {
+	return &list[netip.Prefix]{defaults: slices.Clone(defaults), parse: parsePrefix}
 }
 
-func (p *prefixList) String() string {
-	if p == nil {
+func (l *list[T]) String() string {
+	if l == nil {
 		return ""
 	}
-	list := p.get()
-	s := make([]string, len(list))
-	for i, v := range list {
-		s[i] = v.String()
+	items := l.get()
+	s := make([]string, len(items))
+	for i, v := range items {
+		s[i] = fmt.Sprint(v)
 	}
 	return strings.Join(s, ",")
 }
 
-// Set adds the prefixes of v to those of the flags before it, replacing the defaults.
-func (p *prefixList) Set(v string) error {
-	var add []netip.Prefix
+// Set adds the items of v to those of the flags before it, replacing the defaults.
+func (l *list[T]) Set(v string) error {
+	var add []T
 	for _, item := range strings.Split(v, ",") {
 		switch item = strings.TrimSpace(item); item {
 		case "":
 		case "default":
-			add = append(add, p.defaults...)
+			add = append(add, l.defaults...)
 		default:
-			prefix, err := netip.ParsePrefix(item)
+			parsed, err := l.parse(item)
 			if err != nil {
-				addr, addrErr := netip.ParseAddr(item)
-				if addrErr != nil {
-					return err
-				}
-				prefix = netip.PrefixFrom(addr, addr.BitLen())
+				return err
 			}
-			add = append(add, prefix)
+			add = append(add, parsed)
 		}
 	}
-	p.list = append(p.list, add...)
-	p.set = true
+	l.list = append(l.list, add...)
+	l.set = true
 	return nil
 }
 
 // get returns the list the flags gave, else the defaults.
-func (p *prefixList) get() []netip.Prefix {
-	if !p.set {
-		return slices.Clone(p.defaults)
+func (l *list[T]) get() []T {
+	if !l.set {
+		return slices.Clone(l.defaults)
 	}
-	return slices.Clone(p.list)
+	return slices.Clone(l.list)
+}
+
+func parsePrefix(s string) (netip.Prefix, error) {
+	prefix, err := netip.ParsePrefix(s)
+	if err != nil {
+		addr, addrErr := netip.ParseAddr(s)
+		if addrErr != nil {
+			return netip.Prefix{}, err
+		}
+		prefix = netip.PrefixFrom(addr, addr.BitLen())
+	}
+	return prefix, nil
 }
 
 // relayFlags defines on fs the flags of the handler c describes, -icmp-idle only with c.ICMP, and sets c's ReadyPort and ResetOnChange to their defaults.

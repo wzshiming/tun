@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/wzshiming/netflow/prefixes"
@@ -20,6 +21,26 @@ import (
 	"github.com/wzshiming/tun/bypass"
 	"github.com/wzshiming/tun/stack"
 )
+
+// addrList is the -addr flag: a list of prefixes, one per value.
+type addrList []netip.Prefix
+
+func (p *addrList) String() string {
+	s := make([]string, len(*p))
+	for i, v := range *p {
+		s[i] = v.String()
+	}
+	return strings.Join(s, ",")
+}
+
+func (p *addrList) Set(v string) error {
+	prefix, err := netip.ParsePrefix(v)
+	if err != nil {
+		return err
+	}
+	*p = append(*p, prefix)
+	return nil
+}
 
 // settings are what the flags set.
 type settings struct {
