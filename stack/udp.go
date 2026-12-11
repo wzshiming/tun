@@ -31,50 +31,22 @@ func (g *gateway) handleUDP(id stack.TransportEndpointID, pkt *stack.PacketBuffe
 	d := capture.Datagram{Payload: pkt.Data().AsRange().ToSlice(), Target: addrPort(id.LocalAddress, id.LocalPort)}
 	client := addrPort(id.RemoteAddress, id.RemotePort)
 	receive(g, &g.udp, client, d, "udp", d.Target, client, func(c *capture.Session) net.Conn {
-		return &udpConn{Session: c, s: g.s, netProto: pkt.NetworkProtocolNumber, target: d.Target, client: client}
+		reply := udpReply{session: c, s: g.s, netProto: pkt.NetworkProtocolNumber, client: client}
+		return &capture.PacketConn{Session: c, Client: client, Target: d.Target, WriteFrom: reply.writeFrom}
 	})
 	return true
 }
 
-// udpConn is a UDP session: it reads the datagrams its client sends to any target and writes datagrams to its client from any source.
-type udpConn struct {
-	*capture.Session
-	s              *stack.Stack
-	netProto       tcpip.NetworkProtocolNumber
-	target, client netip.AddrPort
+// udpReply carries the datagrams of a UDP session back to its client, writing them into the stack.
+type udpReply struct {
+	session  *capture.Session
+	s        *stack.Stack
+	netProto tcpip.NetworkProtocolNumber
+	client   netip.AddrPort
 }
 
-// ReadFrom returns the next datagram and the destination the client sent it to; a closed session or a passed deadline fails it even with datagrams queued.
-func (c *udpConn) ReadFrom(b []byte) (int, net.Addr, error) {
-	d, err := c.Next()
-	if err != nil {
-		return 0, nil, err
-	}
-	return copy(b, d.Payload), net.UDPAddrFromAddrPort(d.Target), nil
-}
-
-func (c *udpConn) Read(b []byte) (int, error) {
-	n, _, err := c.ReadFrom(b)
-	return n, err
-}
-
-// WriteTo sends b to the client as a datagram from addr, a specified *net.UDPAddr of the client's IP family, an IPv4-mapped one counting as IPv4.
-func (c *udpConn) WriteTo(b []byte, addr net.Addr) (int, error) {
-	src, ok := addr.(*net.UDPAddr)
-	if !ok {
-		return 0, fmt.Errorf("stack: write udp from %v: not a *net.UDPAddr", addr)
-	}
-	return c.writeFrom(b, src.AddrPort())
-}
-
-func (c *udpConn) Write(b []byte) (int, error) {
-	return c.writeFrom(b, c.target)
-}
-
-func (c *udpConn) writeFrom(b []byte, src netip.AddrPort) (int, error) {
-	if c.Closed() {
-		return 0, net.ErrClosed
-	}
+// writeFrom sends b to the client as a datagram from src, a specified address of the client's IP family.
+func (c udpReply) writeFrom(b []byte, src netip.AddrPort) (int, error) {
 	ip, maxSize := src.Addr().Unmap(), 65527
 	if ip.IsUnspecified() {
 		return 0, fmt.Errorf("stack: write udp from unspecified address %v", src)
@@ -90,7 +62,7 @@ func (c *udpConn) writeFrom(b []byte, src netip.AddrPort) (int, error) {
 	if len(b) > maxSize {
 		return 0, fmt.Errorf("stack: write udp from %v: %d-byte datagram exceeds %d bytes", src, len(b), maxSize)
 	}
-	e := writePacket(c.Session, c.s, c.netProto, header.UDPProtocolNumber, ip, c.client.Addr(), header.UDPMinimumSize, b, func(route *stack.Route, pkt *stack.PacketBuffer, hdr []byte) {
+	e := writePacket(c.session, c.s, c.netProto, header.UDPProtocolNumber, ip, c.client.Addr(), header.UDPMinimumSize, b, func(route *stack.Route, pkt *stack.PacketBuffer, hdr []byte) {
 		udpHdr := header.UDP(hdr)
 		length := uint16(pkt.Size())
 		udpHdr.Encode(&header.UDPFields{SrcPort: src.Port(), DstPort: c.client.Port(), Length: length})
@@ -106,6 +78,3 @@ func (c *udpConn) writeFrom(b []byte, src netip.AddrPort) (int, error) {
 	}
 	return len(b), nil
 }
-
-func (c *udpConn) LocalAddr() net.Addr  { return net.UDPAddrFromAddrPort(c.target) }
-func (c *udpConn) RemoteAddr() net.Addr { return net.UDPAddrFromAddrPort(c.client) }

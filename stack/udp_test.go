@@ -393,8 +393,8 @@ func TestUDPSessionReadDeadlineTimesOutAndCanBeExtended(t *testing.T) {
 }
 
 // udpFixQueued returns a session conn outside any stack with n datagrams queued, so a read racing them against another wake-up shows within n reads.
-func udpFixQueued(n int) *udpConn {
-	c := &udpConn{Session: capture.NewSession(n)}
+func udpFixQueued(n int) *capture.PacketConn {
+	c := &capture.PacketConn{Session: capture.NewSession(n)}
 	for range n {
 		c.Deliver(capture.Datagram{Payload: []byte("queued"), Target: udpFamilies[0].first})
 	}
