@@ -15,11 +15,9 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/wzshiming/netflow/prefixes"
 	"github.com/wzshiming/netflow/relay"
 	"github.com/wzshiming/tun"
 	"github.com/wzshiming/tun/bypass"
-	"github.com/wzshiming/tun/stack"
 )
 
 // addrList is the -addr flag: a list of prefixes, one per value.
@@ -45,7 +43,7 @@ func (p *addrList) Set(v string) error {
 // settings are what the flags set.
 type settings struct {
 	tun   tun.Config
-	stack stack.Options
+	serve tun.Options
 	// relay is the handler the flows are served with.
 	relay relay.Config
 	// clean removes what an earlier run left behind and exits.
@@ -57,23 +55,24 @@ func main() {
 		os.Exit(tun.Helper(os.Args[2:]))
 	}
 
-	var s settings
+	s := settings{tun: tun.DefaultConfig()}
 	cfg := &s.tun
 	var addrs addrList
-	bypassed := newPrefixList(prefixes.NotRouted())
-	included := newPrefixList(prefixes.NAT64())
-	flag.Var(&addrs, "addr", "TUN address in CIDR form, repeatable (default 198.18.0.1/30 and fd00:6a77:7761::1/64)")
-	flag.IntVar(&cfg.MTU, "mtu", 1500, "TUN MTU")
+	defaultAddrs := addrList(cfg.Addresses)
+	bypassed := newPrefixList(cfg.Bypass)
+	included := newPrefixList(cfg.Include)
+	flag.Var(&addrs, "addr", fmt.Sprintf("TUN address in CIDR form, repeatable (default %s)", (&defaultAddrs).String()))
+	flag.IntVar(&cfg.MTU, "mtu", cfg.MTU, "TUN MTU")
 	flag.Var(bypassed, "bypass", "destination CIDRs or IPs left to the existing routes, comma-separated and repeatable; any given replace the defaults, which \"default\" names, and an empty value given alone leaves none")
 	flag.Var(included, "include", "destination CIDRs or IPs within -bypass captured all the same, comma-separated and repeatable; any given replace the defaults, which \"default\" names, and an empty value given alone leaves none")
-	flag.StringVar(&cfg.Name, "name", "tun", "interface name (ignored on macOS)")
+	flag.StringVar(&cfg.Name, "name", cfg.Name, "interface name (ignored on macOS)")
 	s.relay.ICMP = true
 	relayFlags(flag.CommandLine, &s.relay)
-	flag.DurationVar(&s.stack.AnswerTimeout, "answer-timeout", 0, "how long a TCP connection may wait for its target to be dialled (0 means 30s)")
-	flag.DurationVar(&s.stack.KeepAliveIdle, "tcp-keepalive-idle", 0, "how long a TCP client may stay silent before it is sent keepalive probes (0 means 60s)")
-	flag.DurationVar(&s.stack.KeepAliveInterval, "tcp-keepalive-interval", 0, "time between TCP keepalive probes (0 means 15s)")
-	flag.IntVar(&s.stack.MaxUDPSessions, "max-udp-sessions", 0, "most UDP sessions live at once, the idlest ending for one more (0 means 4096, negative no limit)")
-	flag.IntVar(&s.stack.MaxICMPSessions, "max-icmp-sessions", 0, "most ICMP echo sessions live at once, the idlest ending for one more (0 means 1024, negative no limit)")
+	flag.DurationVar(&s.serve.AnswerTimeout, "answer-timeout", 0, "how long a TCP connection may wait for its target to be dialled (0 means 30s)")
+	flag.DurationVar(&s.serve.KeepAliveIdle, "tcp-keepalive-idle", 0, "how long a TCP client may stay silent before it is sent keepalive probes (0 means 60s)")
+	flag.DurationVar(&s.serve.KeepAliveInterval, "tcp-keepalive-interval", 0, "time between TCP keepalive probes (0 means 15s)")
+	flag.IntVar(&s.serve.MaxUDPSessions, "max-udp-sessions", 0, "most UDP sessions live at once, the idlest ending for one more (0 means 4096, negative no limit)")
+	flag.IntVar(&s.serve.MaxICMPSessions, "max-icmp-sessions", 0, "most ICMP echo sessions live at once, the idlest ending for one more (0 means 1024, negative no limit)")
 	flag.BoolVar(&s.clean, "clean", false, "remove what an earlier run that was killed left behind, the policy rules of its -addr on Linux, and exit")
 	flag.Parse()
 	if flag.NArg() != 0 {
@@ -81,14 +80,13 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if len(addrs) == 0 {
-		addrs = addrList{netip.MustParsePrefix("198.18.0.1/30"), netip.MustParsePrefix("fd00:6a77:7761::1/64")}
+	if len(addrs) != 0 {
+		cfg.Addresses = addrs
 	}
-	cfg.Addresses = addrs
 	cfg.Bypass = bypassed.get()
 	cfg.Include = included.get()
-	s.stack.MTU = cfg.MTU
-	s.stack.Logger = log.Default()
+	s.serve.MTU = cfg.MTU
+	s.serve.Logger = log.Default()
 	// The OS that routes the device's own addresses into it expects them to answer ICMP echo, and the ready page is next to them.
 	for _, address := range cfg.Addresses {
 		s.relay.Echo = append(s.relay.Echo, address.Addr())
@@ -136,7 +134,7 @@ func run(ctx context.Context, s settings) error {
 	listen := bypass.NewListenConfig(capture)
 	s.relay.ICMPListenConfig = listen
 	dial, listenPacket := s.relay.Track(ctx, bypass.NewDialer(capture).DialContext, listen.ListenPacket)
-	err = stack.Serve(ctx, dev.Device, s.relay.Handler(dial, listenPacket), s.stack)
+	err = tun.Serve(ctx, dev, s.relay.Handler(dial, listenPacket), s.serve)
 	if ctx.Err() != nil {
 		log.Printf("interface %s down", dev.Interface)
 		return nil
