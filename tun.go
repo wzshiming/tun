@@ -90,7 +90,11 @@ func Open(ctx context.Context, cfg Config) (*Device, error) {
 }
 
 // Clean removes what a TUN of cfg left behind when its process was killed before it could undo it: on Linux the policy rules of cfg that no TUN uses any more, which it prompts for administrator privileges to remove unless the process is root;
-// elsewhere nothing, as the system removes the TUN and its routes with the process, so Clean only checks cfg.
+// elsewhere nothing, so Clean only checks cfg.
+//
+// Most of what Open configures lives as long as the TUN's descriptor: the system removes the interface with its addresses and routes once the last process holding it, the helper or this one, exits, however it exits.
+// What a killed run leaves is the policy rules of Linux, which belong to no interface, and they do no harm meanwhile: they send lookups to the TUN's own table, which is empty once its routes are gone, and the lookup goes on to main.
+// Clean is therefore tidying, not recovery; a crashed run leaves the traffic of the machine flowing as it did before Open.
 func Clean(ctx context.Context, cfg Config) error {
 	return engine.Clean(ctx, engine.Config(cfg))
 }
