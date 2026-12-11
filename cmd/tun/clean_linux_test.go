@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"log"
 	"net/netip"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/wzshiming/tun"
@@ -28,4 +31,35 @@ func TestRunWithCleanCleansAndOpensNoDevice(t *testing.T) {
 	if err != nil {
 		t.Skipf("unshare(CLONE_NEWNET): %v", err)
 	}
+}
+
+// testCaptureLog returns what the log package writes until the test ends, without its date and time.
+func testCaptureLog(t *testing.T) *syncBuffer {
+	logged := &syncBuffer{}
+	flags, out := log.Flags(), log.Writer()
+	log.SetFlags(0)
+	log.SetOutput(logged)
+	t.Cleanup(func() {
+		log.SetFlags(flags)
+		log.SetOutput(out)
+	})
+	return logged
+}
+
+// syncBuffer is a bytes.Buffer safe to read while the log writes it.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }

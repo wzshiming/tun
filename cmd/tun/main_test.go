@@ -6,12 +6,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"log"
 	"net/netip"
 	"os"
 	"os/exec"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
@@ -148,35 +146,4 @@ func TestMainAcceptsTheBypassAndIncludeFlags(t *testing.T) {
 			t.Errorf("main %s=10.0.0.0/33 parsed up to %s, want the invalid prefix rejected", flag, testStopFlag)
 		}
 	}
-}
-
-// testCaptureLog returns what the log package writes until the test ends, without its date and time.
-func testCaptureLog(t *testing.T) *syncBuffer {
-	logged := &syncBuffer{}
-	flags, out := log.Flags(), log.Writer()
-	log.SetFlags(0)
-	log.SetOutput(logged)
-	t.Cleanup(func() {
-		log.SetFlags(flags)
-		log.SetOutput(out)
-	})
-	return logged
-}
-
-// syncBuffer is a bytes.Buffer safe to read while the log writes it.
-type syncBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *syncBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *syncBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
 }
