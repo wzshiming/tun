@@ -1,21 +1,33 @@
-// Package tun opens a configured local TUN device, obtaining it from a privileged helper when the process is not root.
+// Package tun captures a machine's IP traffic into a TUN device, configured with the routes that take it there, and hands every TCP connection, UDP flow and ICMP echo session to a netflow.Handler as the flows of package github.com/wzshiming/netflow.
+//
+// Open opens and configures the device, obtaining it from a privileged helper when the process is not root, and Serve serves its flows.
+// A netflow.ServeMux dispatches the flows by network and destination to the handlers of its packages handler/tcp, handler/udp, handler/dns and handler/icmp, or to handlers of the caller.
+// The connections a handler opens have to stay off the TUN: package bypass opens them.
 package tun
 
 import (
-	"errors"
-	"fmt"
+	"context"
 	"net/netip"
-	"slices"
-	"strings"
+	"time"
 
-	"github.com/wzshiming/elevate"
 	wgtun "golang.zx2c4.com/wireguard/tun"
 
+	"github.com/wzshiming/netflow"
+	"github.com/wzshiming/netflow/flowlog"
 	"github.com/wzshiming/netflow/prefixes"
+
+	"github.com/wzshiming/tun/internal/engine"
+	"github.com/wzshiming/tun/internal/stack"
 )
 
 // HelperCommand is the subcommand Open runs the privileged helper as; the program must dispatch os.Args[1] == HelperCommand to Helper(os.Args[2:]).
-const HelperCommand = "tun-helper"
+const HelperCommand = engine.HelperCommand
+
+// ErrDenied reports that the user declined the administrator prompt.
+var ErrDenied = engine.ErrDenied
+
+// ErrUnsupported reports a platform without TUN support.
+var ErrUnsupported = engine.ErrUnsupported
 
 // Config describes the TUN to open.
 type Config struct {
@@ -40,6 +52,7 @@ type Config struct {
 // DefaultConfig returns the Config of a TUN named "tun" with the addresses 198.18.0.1/30, of the benchmarking range of RFC 2544, and fd00:6a77:7761::1/64, a unique local address, an MTU of 1500,
 // and Bypass set to prefixes.Reserved, as tproxy's DefaultConfig does: private, loopback, link-local, multicast and documentation destinations are left to the existing routes.
 // The device's own subnets stay reachable through the device whatever Bypass holds.
+// Each call returns lists of its own, the caller is free to change them.
 func DefaultConfig() Config {
 	return Config{
 		Name:      "tun",
@@ -47,6 +60,11 @@ func DefaultConfig() Config {
 		MTU:       1500,
 		Bypass:    prefixes.Reserved(),
 	}
+}
+
+// CaptureRoutes returns the destinations Open captures, as prefixes sorted with IPv4 first: each family with an address, less Bypass but for Include, and less the subnets of Addresses.
+func CaptureRoutes(cfg Config) []netip.Prefix {
+	return engine.CaptureRoutes(engine.Config(cfg))
 }
 
 // Device is an open, configured TUN.
@@ -58,88 +76,57 @@ type Device struct {
 	Warnings []string
 }
 
-// ErrDenied reports that the user declined the administrator prompt.
-var ErrDenied = elevate.ErrDenied
-
-// ErrUnsupported reports a platform without TUN support.
-var ErrUnsupported = errors.ErrUnsupported
-
-// name returns the interface name, defaulting to "tun".
-func (cfg Config) name() string {
-	if cfg.Name == "" {
-		return "tun"
+// Open opens the TUN that cfg describes and routes the destinations of CaptureRoutes into it.
+// A process that is not root, or not elevated on Windows, has the TUN opened by its own executable run as HelperCommand with administrator privileges, which the user is prompted for.
+// Closing the Device, or Serve, removes the TUN and its routes.
+func Open(ctx context.Context, cfg Config) (*Device, error) {
+	d, err := engine.Open(ctx, engine.Config(cfg))
+	if err != nil {
+		return nil, err
 	}
-	return cfg.Name
+	return &Device{Device: d.Device, Interface: d.Interface, Warnings: d.Warnings}, nil
 }
 
-// validateNameChars rejects a name with a path separator or control character, on every platform.
-func validateNameChars(name string) error {
-	if strings.ContainsAny(name, `/\`) || strings.ContainsFunc(name, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
-		return fmt.Errorf("tun: invalid interface name %q", name)
-	}
-	return nil
+// Clean removes what a TUN of cfg left behind when its process was killed before it could undo it: on Linux the policy rules of cfg that no TUN uses any more, which it prompts for administrator privileges to remove unless the process is root;
+// elsewhere nothing, as the system removes the TUN and its routes with the process, so Clean only checks cfg.
+func Clean(ctx context.Context, cfg Config) error {
+	return engine.Clean(ctx, engine.Config(cfg))
 }
 
-func validate(cfg Config) error {
-	if err := validateName(cfg.Name); err != nil {
-		return err
-	}
-	if n := len(cfg.Addresses); n < 1 || n > 2 {
-		return fmt.Errorf("tun: want 1 or 2 addresses, got %d", n)
-	}
-	for i, p := range cfg.Addresses {
-		a := p.Addr()
-		switch {
-		case !p.IsValid():
-			return fmt.Errorf("tun: invalid address %v", p)
-		case p.Bits() == 0:
-			return fmt.Errorf("tun: address[%d] %v has prefix length 0", i, p)
-		case a.Is4In6():
-			return fmt.Errorf("tun: address %v is IPv4-mapped", p)
-		case a.IsLoopback(), a.IsMulticast(), a.IsUnspecified(), a.IsLinkLocalUnicast():
-			return fmt.Errorf("tun: address %v is loopback, multicast, unspecified or link-local", p)
-		case p.Bits() < a.BitLen() && a == p.Masked().Addr():
-			return fmt.Errorf("tun: address %v has no host bits", p)
-		}
-	}
-	if len(cfg.Addresses) == 2 && cfg.Addresses[0].Addr().Is4() == cfg.Addresses[1].Addr().Is4() {
-		return fmt.Errorf("tun: addresses %v and %v share a family", cfg.Addresses[0], cfg.Addresses[1])
-	}
-	if cfg.MTU < 1280 || cfg.MTU > 65535 {
-		return fmt.Errorf("tun: MTU %d outside 1280..65535", cfg.MTU)
-	}
-	for _, p := range cfg.Bypass {
-		if !p.IsValid() {
-			return fmt.Errorf("tun: invalid bypass prefix %v", p)
-		}
-	}
-	for _, p := range cfg.Include {
-		if !p.IsValid() {
-			return fmt.Errorf("tun: invalid include prefix %v", p)
-		}
-	}
-	return nil
+// Helper runs the HelperCommand subcommand that Open and Clean launch with administrator privileges, and returns its exit code.
+func Helper(args []string) int {
+	return engine.Helper(args)
 }
 
-// CaptureRoutes returns the destinations Open captures, as prefixes sorted with IPv4 first: each family with an address, less Bypass but for Include, and less the subnets of Addresses.
-func CaptureRoutes(cfg Config) []netip.Prefix {
-	return prefixes.Difference(prefixes.Families(cfg.Addresses), slices.Concat(cfg.bypassed(), cfg.Addresses))
+// Options tunes Serve.
+type Options struct {
+	// MTU is the link MTU of the stack; 0 takes the device's.
+	MTU int
+	// AnswerTimeout is how long a handler may leave a TCP flow neither accepted nor rejected before Serve rejects it and ends its ctx; 0 means 30s.
+	AnswerTimeout time.Duration
+	// KeepAliveIdle is how long the client of an accepted TCP conn may stay silent before Serve sends it keepalive probes; 0 means 60s.
+	KeepAliveIdle time.Duration
+	// KeepAliveInterval is the time between those probes; once gVisor's default of 9 in a row go unanswered, a Read blocked on the conn fails; 0 means 15s.
+	KeepAliveInterval time.Duration
+	// MaxICMPSessions is how many ICMP echo sessions may be live at once, with the limit of MaxUDPSessions and its way of ending the idlest; 0 means 1024, a negative value no limit.
+	MaxICMPSessions int
+	// MaxUDPSessions is how many UDP sessions may be live at once; a client endpoint starting one more ends the session whose last datagram, either way, is the oldest.
+	// 0 means 4096, a negative value no limit.
+	MaxUDPSessions int
+	// SessionQueueLen is how many datagrams a UDP or ICMP echo session holds for its handler; a datagram arriving at a full queue is dropped. 0 means 128.
+	SessionQueueLen int
+	// MaxTCPHandshakes is how many TCP connections may await their handler's answer at once; the SYN of one more is dropped. 0 means 2048.
+	MaxTCPHandshakes int
+	// LinkQueueLen is how many packets the stack holds for the device to write; a packet beyond it is dropped. 0 means 1024.
+	LinkQueueLen int
+	// Logger reports what Serve does to a flow on its own, a TCP flow it rejects as left unanswered or a session it ends for one more, and what fails;
+	// a *log.Logger is one, and nil, a nil *log.Logger included, reports nothing.
+	Logger flowlog.Logger
 }
 
-// bypassed returns the destinations left to the existing routes: Bypass less Include.
-func (cfg Config) bypassed() []netip.Prefix {
-	return prefixes.Difference(cfg.Bypass, cfg.Include)
-}
-
-// installRoutes returns the routes Open adds to the TUN: CaptureRoutes with the subnets of Addresses left in, which saves the routes carving them out takes.
-// Each address already routes its subnet into the TUN, so a route that is exactly such a subnet is left to it.
-func installRoutes(cfg Config) []netip.Prefix {
-	return slices.DeleteFunc(prefixes.Difference(prefixes.Families(cfg.Addresses), cfg.bypassed()), func(p netip.Prefix) bool {
-		return slices.ContainsFunc(cfg.Addresses, func(a netip.Prefix) bool { return a.Masked() == p })
-	})
-}
-
-// failureWarns reports whether a failed configuration step of the family only warns: an IPv6 one does when IPv4 is configured.
-func failureWarns(cfg Config, v6 bool) bool {
-	return v6 && slices.ContainsFunc(cfg.Addresses, func(p netip.Prefix) bool { return p.Addr().Is4() })
+// Serve terminates the IP packets of d in a gVisor netstack and hands each TCP connection, UDP flow and ICMP echo session it captures to handler until ctx ends or reading d fails, and always closes d.
+// A nil handler refuses every flow: TCP with a reset, UDP with ICMP port unreachable, ICMP echo with silence.
+// Before returning it closes the conns still accepted and waits for every ServeFlow to return.
+func Serve(ctx context.Context, d *Device, handler netflow.Handler, opts Options) error {
+	return stack.Serve(ctx, d.Device, handler, stack.Options(opts))
 }

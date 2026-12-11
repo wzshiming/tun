@@ -21,7 +21,7 @@ import (
 	"github.com/wzshiming/tun/bypass"
 	"github.com/wzshiming/tun/internal/hook"
 	"github.com/wzshiming/tun/internal/netlink"
-	"github.com/wzshiming/tun/stack"
+	"github.com/wzshiming/tun/internal/stack"
 )
 
 // rpFilterChildEnv marks the copy of the test binary that TestE2ERootStrictRPFilter runs in a new network namespace.
