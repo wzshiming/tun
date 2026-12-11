@@ -36,6 +36,18 @@ type Config struct {
 	Include []netip.Prefix `json:"include,omitempty"`
 }
 
+// DefaultConfig returns the Config of a TUN named "tun" with the addresses 198.18.0.1/30, of the benchmarking range of RFC 2544, and fd00:6a77:7761::1/64, a unique local address, an MTU of 1500,
+// and Bypass and Include set to prefixes.NotRouted and prefixes.NAT64: loopback, link-local and multicast destinations are left to the existing routes, and the NAT64 prefix within them is captured.
+func DefaultConfig() Config {
+	return Config{
+		Name:      "tun",
+		Addresses: []netip.Prefix{netip.MustParsePrefix("198.18.0.1/30"), netip.MustParsePrefix("fd00:6a77:7761::1/64")},
+		MTU:       1500,
+		Bypass:    prefixes.NotRouted(),
+		Include:   prefixes.NAT64(),
+	}
+}
+
 // Device is an open, configured TUN.
 type Device struct {
 	wgtun.Device

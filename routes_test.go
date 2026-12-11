@@ -206,3 +206,15 @@ func TestCaptureRoutesBypassingAllIPv4KeepsOnlyIPv6(t *testing.T) {
 		t.Error("no IPv6 routes; bypassing 0.0.0.0/0 must leave IPv6 captured")
 	}
 }
+
+// TestDefaultConfigIsValid checks that DefaultConfig opens as it is, and that it captures the NAT64 prefix within the blocks it leaves to the existing routes.
+func TestDefaultConfigIsValid(t *testing.T) {
+	cfg := DefaultConfig()
+	if err := validate(cfg); err != nil {
+		t.Fatalf("validate(DefaultConfig()) = %v", err)
+	}
+	nat64 := netip.MustParseAddr("64:ff9b::c000:201")
+	if !slices.ContainsFunc(CaptureRoutes(cfg), func(p netip.Prefix) bool { return p.Contains(nat64) }) {
+		t.Errorf("CaptureRoutes(DefaultConfig()) leaves %v, an IPv4 host behind NAT64, uncaptured", nat64)
+	}
+}
