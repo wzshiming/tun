@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 
 	"github.com/wzshiming/netflow"
+	"github.com/wzshiming/netflow/flowlog"
 )
 
 // logBuffer is what a test's Options.Logger writes to.
@@ -224,4 +226,15 @@ type cancelOnWrite struct {
 func (d *cancelOnWrite) Write(bufs [][]byte, offset int) (int, error) {
 	d.cancel()
 	return d.writeFailDevice.Write(bufs, offset)
+}
+
+func TestOptionsLogfTakesAnyLogger(t *testing.T) {
+	var lines []string
+	Options{Logger: flowlog.LoggerFunc(func(v ...any) { lines = append(lines, fmt.Sprint(v...)) })}.logf("%d flows", 3)
+	if len(lines) != 1 || lines[0] != "3 flows" {
+		t.Fatalf("a LoggerFunc got %q, want [\"3 flows\"]", lines)
+	}
+	// Neither a nil Logger nor a nil *log.Logger, which would panic if called, logs anything.
+	Options{}.logf("nothing")
+	Options{Logger: (*log.Logger)(nil)}.logf("nothing")
 }
