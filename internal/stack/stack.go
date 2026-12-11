@@ -1,0 +1,268 @@
+// Package stack terminates the IP packets of a TUN device in a gVisor netstack and hands the TCP connections, UDP flows and ICMP echo sessions it captures to a netflow.Handler, of package github.com/wzshiming/netflow, whose packages handler/tcp, handler/udp, handler/dns and handler/icmp serve them.
+package stack
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"log"
+	"net/netip"
+	"sync"
+	"time"
+
+	wgtun "golang.zx2c4.com/wireguard/tun"
+	"gvisor.dev/gvisor/pkg/tcpip"
+	"gvisor.dev/gvisor/pkg/tcpip/header"
+	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
+	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
+	"gvisor.dev/gvisor/pkg/tcpip/network/ipv6"
+	"gvisor.dev/gvisor/pkg/tcpip/stack"
+	"gvisor.dev/gvisor/pkg/tcpip/transport/icmp"
+	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
+	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
+
+	"github.com/wzshiming/netflow"
+	"github.com/wzshiming/netflow/capture"
+	"github.com/wzshiming/netflow/flowlog"
+)
+
+const nicID tcpip.NICID = 1
+
+// Options is tun.Options, which converts to it, see there.
+type Options struct {
+	MTU               int
+	AnswerTimeout     time.Duration
+	KeepAliveIdle     time.Duration
+	KeepAliveInterval time.Duration
+	MaxICMPSessions   int
+	MaxUDPSessions    int
+	SessionQueueLen   int
+	MaxTCPHandshakes  int
+	LinkQueueLen      int
+	Logger            flowlog.Logger
+}
+
+func (o Options) logf(format string, args ...any) {
+	if l, ok := o.Logger.(*log.Logger); o.Logger == nil || ok && l == nil {
+		return
+	}
+	o.Logger.Println(fmt.Sprintf(format, args...))
+}
+
+// positive returns n, or def unless n is positive.
+func positive(n, def int) int {
+	if n > 0 {
+		return n
+	}
+	return def
+}
+
+func (o Options) sessionQueueLen() int {
+	return positive(o.SessionQueueLen, 128)
+}
+
+func (o Options) maxTCPHandshakes() int {
+	return positive(o.MaxTCPHandshakes, 2048)
+}
+
+func (o Options) linkQueueLen() int {
+	return positive(o.LinkQueueLen, 1024)
+}
+
+func (o Options) answerTimeout() time.Duration {
+	return cmp.Or(o.AnswerTimeout, 30*time.Second)
+}
+
+func (o Options) keepAliveIdle() time.Duration {
+	return cmp.Or(o.KeepAliveIdle, 60*time.Second)
+}
+
+func (o Options) maxUDPSessions() int {
+	return cmp.Or(o.MaxUDPSessions, 4096)
+}
+
+func (o Options) maxICMPSessions() int {
+	return cmp.Or(o.MaxICMPSessions, 1024)
+}
+
+func (o Options) keepAliveInterval() time.Duration {
+	return cmp.Or(o.KeepAliveInterval, 15*time.Second)
+}
+
+// Serve hands each TCP connection, UDP flow and ICMP echo session arriving on dev to handler until ctx ends or reading dev fails, and always closes dev.
+// A nil handler refuses every flow: TCP with a reset, UDP with ICMP port unreachable, ICMP echo with silence.
+// Before returning it closes the conns still accepted and waits for every ServeFlow to return.
+func Serve(ctx context.Context, dev wgtun.Device, handler netflow.Handler, opts Options) error {
+	// The event goroutines of a native device block once its Events buffer is full.
+	stopEvents := make(chan struct{})
+	var drain sync.WaitGroup
+	drain.Go(func() { drainEvents(dev.Events(), stopEvents) })
+	defer drain.Wait()
+	defer close(stopEvents)
+
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	g := &gateway{
+		ctx:               runCtx,
+		handler:           handler,
+		logf:              opts.logf,
+		logger:            opts.Logger,
+		answerTimeout:     opts.answerTimeout(),
+		keepAliveIdle:     opts.keepAliveIdle(),
+		keepAliveInterval: opts.keepAliveInterval(),
+		udp:               capture.Sessions[netip.AddrPort, struct{}]{Max: opts.maxUDPSessions(), QueueLen: opts.sessionQueueLen()},
+		icmp:              capture.Sessions[icmpKey, struct{}]{Max: opts.maxICMPSessions(), QueueLen: opts.sessionQueueLen()},
+	}
+	s, ep, err := g.newStack(dev, opts)
+	if err != nil {
+		dev.Close()
+		return err
+	}
+
+	readErr := make(chan error, 1)
+	var pumps sync.WaitGroup
+	pumps.Go(func() { readErr <- readPackets(dev, ep) })
+	pumps.Go(func() { writePackets(runCtx, dev, ep, opts.logf) })
+	select {
+	case <-ctx.Done():
+	case err = <-readErr:
+	}
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	} else {
+		err = fmt.Errorf("stack: read packets: %w", err)
+	}
+
+	// No flow starts once the pumps are gone; without the NIC a late handshake fails at once, and Close aborts every endpoint, waking a ServeFlow blocked on its conn.
+	cancel()
+	dev.Close()
+	pumps.Wait()
+	g.stop()
+	s.RemoveNIC(nicID)
+	s.Close()
+	g.abortUntilDrained(s)
+	s.Wait()
+	return err
+}
+
+var (
+	reabortInterval = 100 * time.Millisecond
+	reaborted       = func() {} // test hook, called after each re-abort round
+)
+
+// abortUntilDrained waits for every flow, re-aborting the stack's endpoints meanwhile: a handshake that found its route before RemoveNIC can register after Close took its snapshot.
+func (g *gateway) abortUntilDrained(s *stack.Stack) {
+	drained := make(chan struct{})
+	go func() {
+		g.flows.Wait()
+		close(drained)
+	}()
+	ticker := time.NewTicker(reabortInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-drained:
+			return
+		case <-ticker.C:
+			for _, e := range s.RegisteredEndpoints() {
+				e.Abort()
+			}
+			reaborted()
+		}
+	}
+}
+
+// gateway hands the flows the stack captures to its handler and counts them so Serve can wait for them.
+type gateway struct {
+	ctx     context.Context
+	handler netflow.Handler
+	// logf is Options.logf, and logger Options.Logger.
+	logf   func(format string, args ...any)
+	logger flowlog.Logger
+	s      *stack.Stack
+	// answerTimeout is Options.AnswerTimeout with its default, read once.
+	answerTimeout time.Duration
+	// keepAliveIdle and keepAliveInterval are Options.KeepAliveIdle and Options.KeepAliveInterval with their defaults, read once.
+	keepAliveIdle, keepAliveInterval time.Duration
+
+	mu      sync.Mutex
+	stopped bool
+	flows   sync.WaitGroup
+	udp     capture.Sessions[netip.AddrPort, struct{}] // by client endpoint
+	icmp    capture.Sessions[icmpKey, struct{}]
+}
+
+// start counts a new flow in; it reports false once Serve is shutting down.
+func (g *gateway) start() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.stopped {
+		g.flows.Add(1)
+	}
+	return !g.stopped
+}
+
+// stop refuses new flows and closes the live UDP and ICMP sessions, which have no endpoint for Close to abort.
+func (g *gateway) stop() {
+	g.mu.Lock()
+	g.stopped = true
+	g.mu.Unlock()
+	g.udp.Stop()
+	g.icmp.Stop()
+}
+
+// serve runs the handler on a flow counted in by start, rejecting it if left unanswered for answerTimeout, and ends the flow once it returns.
+func (g *gateway) serve(f *capture.Flow) {
+	defer g.flows.Done()
+	capture.Serve(g.ctx, g.handler, f, g.answerTimeout, g.logger)
+}
+
+func (g *gateway) newStack(dev wgtun.Device, opts Options) (_ *stack.Stack, _ *channel.Endpoint, err error) {
+	mtu := opts.MTU
+	if mtu == 0 {
+		if mtu, err = dev.MTU(); err != nil {
+			return nil, nil, fmt.Errorf("stack: device MTU: %w", err)
+		}
+	}
+	s := stack.New(stack.Options{
+		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
+		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol, icmp.NewProtocol4, icmp.NewProtocol6},
+	})
+	defer func() {
+		if err != nil {
+			s.Destroy()
+		}
+	}()
+	sack := tcpip.TCPSACKEnabled(true)
+	if e := s.SetTransportProtocolOption(tcp.ProtocolNumber, &sack); e != nil {
+		return nil, nil, fmt.Errorf("stack: enable TCP SACK: %s", e)
+	}
+	ep := channel.New(opts.linkQueueLen(), uint32(mtu), "")
+	if e := s.CreateNIC(nicID, ep); e != nil {
+		return nil, nil, fmt.Errorf("stack: create NIC: %s", e)
+	}
+	if e := s.SetPromiscuousMode(nicID, true); e != nil {
+		return nil, nil, fmt.Errorf("stack: enable promiscuous mode: %s", e)
+	}
+	if e := s.SetSpoofing(nicID, true); e != nil {
+		return nil, nil, fmt.Errorf("stack: enable spoofing: %s", e)
+	}
+	s.SetRouteTable([]tcpip.Route{
+		{Destination: header.IPv4EmptySubnet, NIC: nicID},
+		{Destination: header.IPv6EmptySubnet, NIC: nicID},
+	})
+	g.s = s
+	s.SetTransportProtocolHandler(icmp.ProtocolNumber4, g.handleICMP)
+	s.SetTransportProtocolHandler(icmp.ProtocolNumber6, g.handleICMP)
+	s.SetTransportProtocolHandler(tcp.ProtocolNumber, tcp.NewForwarder(s, 0, opts.maxTCPHandshakes(), g.forwardTCP).HandlePacket)
+	// Without a handler UDP finds no endpoint, which the stack answers with ICMP port unreachable.
+	if g.handler != nil {
+		s.SetTransportProtocolHandler(udp.ProtocolNumber, g.handleUDP)
+	}
+	return s, ep, nil
+}
+
+func addrPort(addr tcpip.Address, port uint16) netip.AddrPort {
+	ip, _ := netip.AddrFromSlice(addr.AsSlice())
+	return netip.AddrPortFrom(ip, port)
+}

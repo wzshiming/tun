@@ -29,7 +29,7 @@ import (
 	"github.com/wzshiming/netflow/handler/udp"
 	"github.com/wzshiming/netflow/prefixes"
 	"github.com/wzshiming/tun"
-	"github.com/wzshiming/tun/stack"
+	"github.com/wzshiming/tun/internal/stack"
 )
 
 // ttDNSQuery is a DNS query for the A record of example.com.
