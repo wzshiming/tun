@@ -29,6 +29,7 @@ type Config struct {
 	// Bypass lists the destinations left to the existing routes.
 	// Nothing else is: a caller that wants loopback, link-local or multicast destinations off the TUN lists them here.
 	// routes.DefaultBypass returns the reserved blocks such a caller would list.
+	// On Linux, where the capture takes only what the main table's default would route, main's narrower routes, such as a LAN's or a VPN's, keep their destinations too.
 	Bypass []netip.Prefix `json:"bypass,omitempty"`
 	// Include lists the destinations within Bypass that are captured all the same, such as routes.DefaultInclude within routes.DefaultBypass.
 	// A destination outside Bypass is captured whether listed or not.

@@ -35,11 +35,17 @@ func InNewNetns(fn func()) error {
 }
 
 // AddVeth creates the veth pair name and peer, both down.
-func AddVeth(name, peer string) error {
+func AddVeth(name, peer string) error { return AddVethPeerIn(name, peer, -1) }
+
+// AddVethPeerIn creates the veth pair name and peer, both down, with peer in the network namespace of the descriptor netns, unless it is negative.
+func AddVethPeerIn(name, peer string, netns int) error {
 	b := make([]byte, unix.SizeofIfInfomsg)
 	b[0] = unix.AF_UNSPEC
 	b = appendAttr(b, unix.IFLA_IFNAME, append([]byte(name), 0))
 	peerInfo := appendAttr(make([]byte, unix.SizeofIfInfomsg), unix.IFLA_IFNAME, append([]byte(peer), 0))
+	if netns >= 0 {
+		peerInfo = appendAttr(peerInfo, unix.IFLA_NET_NS_FD, binary.NativeEndian.AppendUint32(nil, uint32(netns)))
+	}
 	const vethInfoPeer = 1
 	info := appendAttr(nil, unix.IFLA_INFO_KIND, []byte("veth"))
 	info = appendAttr(info, unix.IFLA_INFO_DATA|unix.NLA_F_NESTED, appendAttr(nil, vethInfoPeer|unix.NLA_F_NESTED, peerInfo))
@@ -47,13 +53,10 @@ func AddVeth(name, peer string) error {
 	return modify(unix.RTM_NEWLINK, unix.NLM_F_CREATE|unix.NLM_F_EXCL, b)
 }
 
-// AddRule adds the policy rule "from all lookup table" at priority for the family, unix.AF_INET or unix.AF_INET6.
-func AddRule(family byte, table, priority int) error {
-	// struct fib_rule_hdr has struct rtmsg's layout; its action sits where rtmsg keeps the type.
-	b := make([]byte, unix.SizeofRtMsg)
-	b[0] = family
-	b[7] = unix.FR_ACT_TO_TBL
-	b = appendAttr(b, unix.FRA_TABLE, binary.NativeEndian.AppendUint32(nil, uint32(table)))
-	b = appendAttr(b, unix.FRA_PRIORITY, binary.NativeEndian.AppendUint32(nil, uint32(priority)))
-	return modify(unix.RTM_NEWRULE, unix.NLM_F_CREATE|unix.NLM_F_EXCL, b)
+// DeleteLink deletes the interface name, and the routes through it; deleting either end of a veth pair deletes both.
+func DeleteLink(name string) error {
+	b := make([]byte, unix.SizeofIfInfomsg)
+	b[0] = unix.AF_UNSPEC
+	b = appendAttr(b, unix.IFLA_IFNAME, append([]byte(name), 0))
+	return modify(unix.RTM_DELLINK, 0, b)
 }
