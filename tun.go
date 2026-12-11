@@ -28,23 +28,24 @@ type Config struct {
 	MTU int `json:"mtu"`
 	// Bypass lists the destinations left to the existing routes.
 	// Nothing else is: a caller that wants loopback, link-local or multicast destinations off the TUN lists them here.
-	// prefixes.NotRouted of package github.com/wzshiming/netflow/prefixes returns the reserved blocks such a caller would list.
+	// DefaultConfig sets it to prefixes.Reserved of package github.com/wzshiming/netflow/prefixes, as tproxy does, such as 10.0.0.0/8, 127.0.0.0/8, 192.168.0.0/16, fc00::/7 and fe80::/10.
+	// The NAT64 prefix 64:ff9b::/96 is not among them: an IPv6-only network reaches the IPv4 Internet through it.
 	// On Linux, where the capture takes only what the main table's default would route, main's narrower routes, such as a LAN's or a VPN's, keep their destinations too.
 	Bypass []netip.Prefix `json:"bypass,omitempty"`
-	// Include lists the destinations within Bypass that are captured all the same, such as prefixes.NAT64 within prefixes.NotRouted.
+	// Include lists the destinations within Bypass that are captured all the same, such as one private network within prefixes.Reserved.
 	// A destination outside Bypass is captured whether listed or not.
 	Include []netip.Prefix `json:"include,omitempty"`
 }
 
 // DefaultConfig returns the Config of a TUN named "tun" with the addresses 198.18.0.1/30, of the benchmarking range of RFC 2544, and fd00:6a77:7761::1/64, a unique local address, an MTU of 1500,
-// and Bypass and Include set to prefixes.NotRouted and prefixes.NAT64: loopback, link-local and multicast destinations are left to the existing routes, and the NAT64 prefix within them is captured.
+// and Bypass set to prefixes.Reserved, as tproxy's DefaultConfig does: private, loopback, link-local, multicast and documentation destinations are left to the existing routes.
+// The device's own subnets stay reachable through the device whatever Bypass holds.
 func DefaultConfig() Config {
 	return Config{
 		Name:      "tun",
 		Addresses: []netip.Prefix{netip.MustParsePrefix("198.18.0.1/30"), netip.MustParsePrefix("fd00:6a77:7761::1/64")},
 		MTU:       1500,
-		Bypass:    prefixes.NotRouted(),
-		Include:   prefixes.NAT64(),
+		Bypass:    prefixes.Reserved(),
 	}
 }
 
