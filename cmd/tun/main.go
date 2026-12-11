@@ -101,7 +101,8 @@ func main() {
 		if errors.Is(err, tun.ErrDenied) {
 			fmt.Fprintln(os.Stderr, "tun: the privilege prompt was refused; accept it or run as root/administrator")
 		} else {
-			fmt.Fprintln(os.Stderr, "tun:", err)
+			// The errors of package tun say "tun:" already, as those of package tproxy say "tproxy:".
+			fmt.Fprintln(os.Stderr, err)
 		}
 		stop()
 		os.Exit(1)
@@ -126,6 +127,7 @@ func run(ctx context.Context, s settings) error {
 	for _, w := range dev.Warnings {
 		log.Printf("warning: %s", w)
 	}
+	log.Printf("the traffic is captured, press Ctrl-C to stop and restore the system")
 	for _, url := range s.relay.ReadyURLs() {
 		log.Printf("ready page at %s", url)
 	}
