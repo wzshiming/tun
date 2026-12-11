@@ -131,7 +131,7 @@ func TestRouteGetFollowsPolicyRuleToDefaultInOtherTable(t *testing.T) {
 			if r, err := RouteGet(probe); err != nil || r.Index != index["main0"] {
 				t.Errorf("RouteGet(%s) before the rule = %+v, %v; want the main table's default on main0", probe, r, err)
 			}
-			if err := AddRule(family.fam, 1000, 100); err != nil {
+			if err := AddRule(Rule{IPv6: family.fam == unix.AF_INET6, Table: 1000, Priority: 100, SuppressPrefixlen: -1}); err != nil {
 				t.Errorf("AddRule(table 1000): %v", err)
 			}
 			if r, err := RouteGet(probe); err != nil || r.Index != index["policy0"] || r.Bits != 0 {

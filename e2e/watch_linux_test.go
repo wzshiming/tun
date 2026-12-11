@@ -89,7 +89,7 @@ func watchChild(t *testing.T) {
 	if err := netlink.AddRoute(index["policy0"], def, 51820); err != nil {
 		t.Fatalf("AddRoute(%s, policy0, table 51820): %v", def, err)
 	}
-	if err := netlink.AddRule(unix.AF_INET, 51820, 100); err != nil {
+	if err := netlink.AddRule(netlink.Rule{Table: 51820, Priority: 100, SuppressPrefixlen: -1}); err != nil {
 		t.Fatalf("AddRule(table 51820): %v", err)
 	}
 	for {

@@ -71,6 +71,7 @@ func helperChild(t *testing.T) {
 	if _, err := net.InterfaceByName(dev.Interface); err != nil {
 		t.Fatalf("InterfaceByName(%s): %v", dev.Interface, err)
 	}
+	ttCheckRules(t, "open", cfg, true, true)
 	select {
 	case code := <-exited:
 		t.Fatalf("helper exited with %d while the TUN is open, want it to stay", code)
@@ -94,4 +95,5 @@ func helperChild(t *testing.T) {
 	if r, err := netlink.RouteGet(netip.MustParseAddr("1.1.1.1")); err == nil {
 		t.Errorf("RouteGet(1.1.1.1) = %+v after Close, want no route", r)
 	}
+	ttCheckRules(t, "closed", cfg, false, false)
 }
