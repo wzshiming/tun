@@ -12,7 +12,6 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 
 	"github.com/wzshiming/netflow/prefixes"
@@ -21,26 +20,6 @@ import (
 	"github.com/wzshiming/tun/bypass"
 	"github.com/wzshiming/tun/stack"
 )
-
-// addrList is the -addr flag: a list of prefixes, one per value.
-type addrList []netip.Prefix
-
-func (p *addrList) String() string {
-	s := make([]string, len(*p))
-	for i, v := range *p {
-		s[i] = v.String()
-	}
-	return strings.Join(s, ",")
-}
-
-func (p *addrList) Set(v string) error {
-	prefix, err := netip.ParsePrefix(v)
-	if err != nil {
-		return err
-	}
-	*p = append(*p, prefix)
-	return nil
-}
 
 // settings are what the flags set.
 type settings struct {
@@ -60,15 +39,15 @@ func main() {
 	var s settings
 	cfg := &s.tun
 	var addrs addrList
-	bypassed := relay.NewPrefixList(prefixes.NotRouted())
-	included := relay.NewPrefixList(prefixes.NAT64())
+	bypassed := newPrefixList(prefixes.NotRouted())
+	included := newPrefixList(prefixes.NAT64())
 	flag.Var(&addrs, "addr", "TUN address in CIDR form, repeatable (default 198.18.0.1/30 and fd00:6a77:7761::1/64)")
 	flag.IntVar(&cfg.MTU, "mtu", 1500, "TUN MTU")
 	flag.Var(bypassed, "bypass", "destination CIDRs or IPs left to the existing routes, comma-separated and repeatable; any given replace the defaults, which \"default\" names, and an empty value given alone leaves none")
 	flag.Var(included, "include", "destination CIDRs or IPs within -bypass captured all the same, comma-separated and repeatable; any given replace the defaults, which \"default\" names, and an empty value given alone leaves none")
 	flag.StringVar(&cfg.Name, "name", "tun", "interface name (ignored on macOS)")
 	s.relay.ICMP = true
-	s.relay.RegisterFlags(flag.CommandLine)
+	relayFlags(flag.CommandLine, &s.relay)
 	flag.DurationVar(&s.stack.AnswerTimeout, "answer-timeout", 0, "how long a TCP connection may wait for its target to be dialled (0 means 30s)")
 	flag.DurationVar(&s.stack.KeepAliveIdle, "tcp-keepalive-idle", 0, "how long a TCP client may stay silent before it is sent keepalive probes (0 means 60s)")
 	flag.DurationVar(&s.stack.KeepAliveInterval, "tcp-keepalive-interval", 0, "time between TCP keepalive probes (0 means 15s)")
@@ -85,8 +64,8 @@ func main() {
 		addrs = addrList{netip.MustParsePrefix("198.18.0.1/30"), netip.MustParsePrefix("fd00:6a77:7761::1/64")}
 	}
 	cfg.Addresses = addrs
-	cfg.Bypass = bypassed.Get()
-	cfg.Include = included.Get()
+	cfg.Bypass = bypassed.get()
+	cfg.Include = included.get()
 	s.stack.MTU = cfg.MTU
 	s.stack.Logger = log.Default()
 	// The OS that routes the device's own addresses into it expects them to answer ICMP echo, and the ready page is next to them.
