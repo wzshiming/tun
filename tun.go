@@ -14,7 +14,7 @@ import (
 
 	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/flowlog"
-	"github.com/wzshiming/netflow/prefixes"
+	"github.com/wzshiming/tun/internal/unrouted"
 
 	"github.com/wzshiming/tun/internal/engine"
 	"github.com/wzshiming/tun/internal/stack"
@@ -40,17 +40,18 @@ type Config struct {
 	MTU int `json:"mtu"`
 	// Bypass lists the destinations left to the existing routes.
 	// Nothing else is: a caller that wants loopback, link-local or multicast destinations off the TUN lists them here.
-	// DefaultConfig sets it to prefixes.Reserved of package github.com/wzshiming/netflow/prefixes, as tproxy does, such as 10.0.0.0/8, 127.0.0.0/8, 192.168.0.0/16, fc00::/7 and fe80::/10.
-	// The NAT64 prefix 64:ff9b::/96 is not among them: an IPv6-only network reaches the IPv4 Internet through it.
+	// DefaultConfig().Bypass holds the blocks such a caller would list: 127.0.0.0/8, 169.254.0.0/16, 224.0.0.0/3, ::/8, fe80::/10 and ff00::/8.
 	// On Linux, where the capture takes only what the main table's default would route, main's narrower routes, such as a LAN's or a VPN's, keep their destinations too.
 	Bypass []netip.Prefix `json:"bypass,omitempty"`
-	// Include lists the destinations within Bypass that are captured all the same, such as one private network within prefixes.Reserved.
+	// Include lists the destinations within Bypass that are captured all the same, such as the NAT64 prefixes 64:ff9b::/96 and 64:ff9b:1::/48 within ::/8.
 	// A destination outside Bypass is captured whether listed or not.
 	Include []netip.Prefix `json:"include,omitempty"`
 }
 
 // DefaultConfig returns the Config of a TUN named "tun" with the addresses 198.18.0.1/30, of the benchmarking range of RFC 2544, and fd00:6a77:7761::1/64, a unique local address, an MTU of 1500,
-// and Bypass set to prefixes.Reserved, as tproxy's DefaultConfig does: private, loopback, link-local, multicast and documentation destinations are left to the existing routes.
+// and Bypass and Include set to the blocks no route reaches and the NAT64 prefixes within them: loopback, link-local and multicast destinations are left alone, and NAT64 is captured.
+// Private and other reserved networks are not bypassed: the TUN takes destinations through routes, and a narrower route, a LAN's or a VPN's, keeps its own by longest prefix match,
+// while one reached only through the default route, such as a private network behind the gateway, goes through the TUN with the rest.
 // The device's own subnets stay reachable through the device whatever Bypass holds.
 // Each call returns lists of its own, the caller is free to change them.
 func DefaultConfig() Config {
@@ -58,7 +59,8 @@ func DefaultConfig() Config {
 		Name:      "tun",
 		Addresses: []netip.Prefix{netip.MustParsePrefix("198.18.0.1/30"), netip.MustParsePrefix("fd00:6a77:7761::1/64")},
 		MTU:       1500,
-		Bypass:    prefixes.Reserved(),
+		Bypass:    unrouted.Prefixes(),
+		Include:   unrouted.NAT64(),
 	}
 }
 
@@ -88,7 +90,11 @@ func Open(ctx context.Context, cfg Config) (*Device, error) {
 }
 
 // Clean removes what a TUN of cfg left behind when its process was killed before it could undo it: on Linux the policy rules of cfg that no TUN uses any more, which it prompts for administrator privileges to remove unless the process is root;
-// elsewhere nothing, as the system removes the TUN and its routes with the process, so Clean only checks cfg.
+// elsewhere nothing, so Clean only checks cfg.
+//
+// Most of what Open configures lives as long as the TUN's descriptor: the system removes the interface with its addresses and routes once the last process holding it, the helper or this one, exits, however it exits.
+// What a killed run leaves is the policy rules of Linux, which belong to no interface, and they do no harm meanwhile: they send lookups to the TUN's own table, which is empty once its routes are gone, and the lookup goes on to main.
+// Clean is therefore tidying, not recovery; a crashed run leaves the traffic of the machine flowing as it did before Open.
 func Clean(ctx context.Context, cfg Config) error {
 	return engine.Clean(ctx, engine.Config(cfg))
 }

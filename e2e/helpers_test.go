@@ -27,9 +27,9 @@ import (
 	"github.com/wzshiming/netflow/handler/icmp"
 	"github.com/wzshiming/netflow/handler/tcp"
 	"github.com/wzshiming/netflow/handler/udp"
-	"github.com/wzshiming/netflow/prefixes"
 	"github.com/wzshiming/tun"
 	"github.com/wzshiming/tun/internal/stack"
+	"github.com/wzshiming/tun/internal/unrouted"
 )
 
 // ttDNSQuery is a DNS query for the A record of example.com.
@@ -68,10 +68,9 @@ func (p ttExecProc) Wait() error {
 	return err
 }
 
-// ttConfig is the TUN every e2e test opens, with bypass and the blocks no route takes as its Bypass, and the NAT64 prefix within them as its Include.
-// It is not DefaultConfig, whose prefixes.Reserved holds the documentation range of the tests' own targets.
+// ttConfig is the TUN every e2e test opens, with bypass and the default reserved blocks as its Bypass, and their default Include, as cmd/tun does by default.
 func ttConfig(bypass []netip.Prefix) tun.Config {
-	return tun.Config{Addresses: ttPrefixes("198.18.0.1/30", "fd00:6a77:7761::1/64"), MTU: 1500, Bypass: slices.Concat(bypass, prefixes.NotRouted()), Include: prefixes.NAT64()}
+	return tun.Config{Addresses: ttPrefixes("198.18.0.1/30", "fd00:6a77:7761::1/64"), MTU: 1500, Bypass: slices.Concat(bypass, unrouted.Prefixes()), Include: unrouted.NAT64()}
 }
 
 func ttPrefixes(s ...string) []netip.Prefix {
