@@ -65,6 +65,8 @@ func testPong(events chan<- icmpEvent) netflow.Handler {
 }
 
 func TestICMPEchoWithoutHandlerStaysUnanswered(t *testing.T) {
+	// It waits out timeouts or silence, which the tests run in parallel wait out together.
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		handler netflow.Handler
@@ -80,6 +82,7 @@ func TestICMPEchoWithoutHandlerStaysUnanswered(t *testing.T) {
 	} {
 		for _, fam := range icmpFamilies {
 			t.Run(tc.name+"/"+fam.name, func(t *testing.T) {
+				t.Parallel()
 				env := testServeWith(t, Options{}, tc.handler)
 				if reply := testPing(t, env, fam.client, fam.other, testSilence); reply != nil {
 					t.Fatalf("echo to %v was answered with % x, want it left without reply", fam.other, reply)
@@ -121,6 +124,8 @@ func TestICMPEchoFlowCarriesRequestsAndReplies(t *testing.T) {
 }
 
 func TestICMPSessionWriteTakesOnlyEchoReplies(t *testing.T) {
+	// It waits out timeouts or silence, which the tests run in parallel wait out together.
+	t.Parallel()
 	for _, fam := range icmpFamilies {
 		t.Run(fam.name, func(t *testing.T) {
 			type result struct {
@@ -179,6 +184,8 @@ func replyType(target netip.Addr) byte {
 }
 
 func TestServeDispatchesICMPByAddress(t *testing.T) {
+	// It waits out timeouts or silence, which the tests run in parallel wait out together.
+	t.Parallel()
 	for _, fam := range icmpFamilies {
 		t.Run(fam.name, func(t *testing.T) {
 			events := make(chan icmpEvent, 64)
@@ -195,6 +202,8 @@ func TestServeDispatchesICMPByAddress(t *testing.T) {
 
 // A ping through Serve reaches the Echo of netflow by the address it is mounted on, and no other address answers.
 func TestServeAnswersAPingWithTheEchoHandler(t *testing.T) {
+	// It waits out timeouts or silence, which the tests run in parallel wait out together.
+	t.Parallel()
 	for _, fam := range icmpFamilies {
 		t.Run(fam.name, func(t *testing.T) {
 			env := testServeMux(t, func(m *netflow.ServeMux) { m.Handle("icmp", fam.other.String(), icmp.Echo{}) })

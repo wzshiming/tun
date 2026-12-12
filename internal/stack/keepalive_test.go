@@ -41,6 +41,8 @@ func keepAliveServe(t *testing.T) (*testEnv, <-chan net.Conn) {
 }
 
 func TestTCPConnOfSilentClientFailsReadAfterKeepAliveProbes(t *testing.T) {
+	// It waits out timeouts or silence, which the tests run in parallel wait out together.
+	t.Parallel()
 	env, conns := keepAliveServe(t)
 	start := time.Now()
 	env.dialTCP(t, "10.0.0.9:443")
@@ -59,6 +61,8 @@ func TestTCPConnOfSilentClientFailsReadAfterKeepAliveProbes(t *testing.T) {
 }
 
 func TestTCPConnOfIdleClientAnsweringProbesOutlivesKeepAlive(t *testing.T) {
+	// It waits out timeouts or silence, which the tests run in parallel wait out together.
+	t.Parallel()
 	env, conns := keepAliveServe(t)
 	client := env.dialTCP(t, "10.0.0.9:443")
 	conn := testReceive(t, conns, "the handler's Accept")

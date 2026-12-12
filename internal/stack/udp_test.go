@@ -35,6 +35,8 @@ func TestServeNilHandlerAnswersUDPWithPortUnreachable(t *testing.T) {
 }
 
 func TestUDPWithoutHandlerIsDropped(t *testing.T) {
+	// It waits out timeouts or silence, which the tests run in parallel wait out together.
+	t.Parallel()
 	served := make(chan string, 4)
 	env := testServeMux(t, func(m *netflow.ServeMux) {
 		m.Handle("tcp", "", testAnswer("tcp fallback", served))
@@ -525,6 +527,8 @@ func TestUDPSessionQueueDropsNewDatagramsBeyond128(t *testing.T) {
 }
 
 func TestUDPDatagramWithBadChecksumIsDropped(t *testing.T) {
+	// It waits out timeouts or silence, which the tests run in parallel wait out together.
+	t.Parallel()
 	for _, fam := range udpFamilies {
 		t.Run(fam.name, func(t *testing.T) {
 			reads := make(chan udpRead, 4)

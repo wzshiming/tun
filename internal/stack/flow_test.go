@@ -156,6 +156,8 @@ func TestServeDispatchesUDPSessionByFirstDatagramsAddress(t *testing.T) {
 }
 
 func TestServeDropsUDPWithoutHandler(t *testing.T) {
+	// It waits out timeouts or silence, which the tests run in parallel wait out together.
+	t.Parallel()
 	served := make(chan string, 4)
 	env := testServeMux(t, func(m *netflow.ServeMux) {
 		m.Handle("udp", ":53", testAnswer("udp/53", served))
@@ -278,6 +280,8 @@ func TestTCPFlowUnansweredIsRefused(t *testing.T) {
 }
 
 func TestUDPFlowUnansweredIsDropped(t *testing.T) {
+	// It waits out timeouts or silence, which the tests run in parallel wait out together.
+	t.Parallel()
 	env := testServeMux(t, func(m *netflow.ServeMux) {
 		m.Handle("udp", "", netflow.HandlerFunc(func(context.Context, netflow.Flow) {}))
 	})

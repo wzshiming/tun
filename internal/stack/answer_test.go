@@ -102,6 +102,8 @@ func TestFlowAcceptAfterAnswerTimeoutErrors(t *testing.T) {
 }
 
 func TestTCPFlowAcceptedWithinAnswerTimeoutOutlivesIt(t *testing.T) {
+	// It waits out timeouts or silence, which the tests run in parallel wait out together.
+	t.Parallel()
 	env, calls := answerServe(t, netflow.Flow.Accept)
 	client := env.dialTCP(t, "10.0.0.9:443")
 	call := testReceive(t, calls, "the handler's Accept")
@@ -124,6 +126,8 @@ func TestOptionsAnswerTimeoutDefaultsTo30Seconds(t *testing.T) {
 }
 
 func TestUDPFlowUnansweredPastAnswerTimeoutIsStillAccepted(t *testing.T) {
+	// It waits out timeouts or silence, which the tests run in parallel wait out together.
+	t.Parallel()
 	env, calls := answerServe(t, answerNever)
 	target := netip.MustParseAddrPort("10.0.0.9:5353")
 	testSend(t, env.dialUDP(t, target.String()), "query")
