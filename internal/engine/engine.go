@@ -25,6 +25,7 @@ type Config struct {
 
 	Table        int `json:"table,omitempty"`
 	RulePriority int `json:"rulePriority,omitempty"`
+	RingCapacity int `json:"ringCapacity,omitempty"`
 }
 
 // Device is tun.Device, which it converts to, see there.
@@ -102,6 +103,10 @@ func Validate(cfg Config) error {
 	// The rules at RulePriority and the one after it must come before main's at 32766.
 	if cfg.RulePriority < 0 || cfg.RulePriority > 32764 {
 		return fmt.Errorf("tun: rule priority %d outside 1..32764", cfg.RulePriority)
+	}
+	// Wintun takes a power of two from 128 KiB to 64 MiB.
+	if c := cfg.RingCapacity; c != 0 && (c < 0x20000 || c > 0x4000000 || c&(c-1) != 0) {
+		return fmt.Errorf("tun: ring capacity %d is not a power of two from 131072 to 67108864", c)
 	}
 	return nil
 }

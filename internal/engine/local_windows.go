@@ -12,7 +12,7 @@ func openLocal(ctx context.Context, cfg Config) (*Device, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	dev, err := wintun.New(cfg.name(), cfg.MTU)
+	dev, err := wintun.New(cfg.name(), cfg.MTU, cfg.RingCapacity)
 	if err != nil {
 		return nil, err
 	}
