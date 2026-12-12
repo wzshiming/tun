@@ -120,7 +120,7 @@ type Options struct {
 	// LinkQueueLen is how many packets the stack holds for the device to write; a packet beyond it is dropped. 0 means 1024.
 	LinkQueueLen int
 	// Logger reports what Serve does to a flow on its own, a TCP flow it rejects as left unanswered or a session it ends for one more, and what fails;
-	// a *log.Logger is one, and nil, a nil *log.Logger included, reports nothing.
+	// a *log.Logger is one, and nil, a nil *log.Logger included, logs with log.Default, as netflow's do.
 	Logger flowlog.Logger
 }
 

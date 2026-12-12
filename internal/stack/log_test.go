@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -234,7 +235,22 @@ func TestOptionsLogfTakesAnyLogger(t *testing.T) {
 	if len(lines) != 1 || lines[0] != "3 flows" {
 		t.Fatalf("a LoggerFunc got %q, want [\"3 flows\"]", lines)
 	}
-	// Neither a nil Logger nor a nil *log.Logger, which would panic if called, logs anything.
-	Options{}.logf("nothing")
-	Options{Logger: (*log.Logger)(nil)}.logf("nothing")
+}
+
+func TestOptionsLogfLogsWithTheDefaultForNil(t *testing.T) {
+	var logged bytes.Buffer
+	defer func(w io.Writer, flags int, prefix string) {
+		log.SetOutput(w)
+		log.SetFlags(flags)
+		log.SetPrefix(prefix)
+	}(log.Writer(), log.Flags(), log.Prefix())
+	log.SetOutput(&logged)
+	log.SetFlags(0)
+	log.SetPrefix("")
+	// Both a nil Logger and a nil *log.Logger, which would panic if called, log with log.Default.
+	Options{}.logf("nil")
+	Options{Logger: (*log.Logger)(nil)}.logf("nil *log.Logger")
+	if got, want := logged.String(), "nil\nnil *log.Logger\n"; got != want {
+		t.Fatalf("log.Default got %q, want %q", got, want)
+	}
 }

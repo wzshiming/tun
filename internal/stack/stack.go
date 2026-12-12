@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"log"
 	"net/netip"
 	"sync"
 	"time"
@@ -42,11 +41,9 @@ type Options struct {
 	Logger            flowlog.Logger
 }
 
+// logf logs a line with o.Logger, or with log.Default if it is nil or a nil *log.Logger, as flowlog.OrDefault has it.
 func (o Options) logf(format string, args ...any) {
-	if l, ok := o.Logger.(*log.Logger); o.Logger == nil || ok && l == nil {
-		return
-	}
-	o.Logger.Println(fmt.Sprintf(format, args...))
+	flowlog.OrDefault(o.Logger).Println(fmt.Sprintf(format, args...))
 }
 
 // positive returns n, or def unless n is positive.
@@ -93,6 +90,7 @@ func (o Options) keepAliveInterval() time.Duration {
 // A nil handler refuses every flow: TCP with a reset, UDP with ICMP port unreachable, ICMP echo with silence.
 // Before returning it closes the conns still accepted and waits for every ServeFlow to return.
 func Serve(ctx context.Context, dev wgtun.Device, handler netflow.Handler, opts Options) error {
+	opts.Logger = flowlog.OrDefault(opts.Logger)
 	// The event goroutines of a native device block once its Events buffer is full.
 	stopEvents := make(chan struct{})
 	var drain sync.WaitGroup
