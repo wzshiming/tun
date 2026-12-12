@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/rand"
 	"encoding/binary"
@@ -248,9 +249,11 @@ func TestRelayReportsNameMTUAndBatchSize(t *testing.T) {
 // ttRelayFrames returns packets as the frames a pump writes them in.
 func ttRelayFrames(packets ...[]byte) []byte {
 	var frames bytes.Buffer
+	w := bufio.NewWriter(&frames)
 	for _, p := range packets {
-		writePacket(&frames, p)
+		writePacket(w, p)
 	}
+	w.Flush()
 	return frames.Bytes()
 }
 
@@ -449,5 +452,42 @@ func TestRelayReadOfAConnThePeerClosedKeepsItsError(t *testing.T) {
 	b.Close()
 	if _, err := relay.Read([][]byte{make([]byte, 64)}, make([]int, 1), 0); !errors.Is(err, io.EOF) || errors.Is(err, os.ErrClosed) {
 		t.Errorf("Read = %v, want io.EOF and not os.ErrClosed", err)
+	}
+}
+
+func TestRelayReadPacketOfAConnEndedWithinTheLengthIsUnexpectedEOF(t *testing.T) {
+	buf := make([]byte, 64)
+	if _, err := readPacket(bufio.NewReader(bytes.NewReader(nil)), buf); err != io.EOF {
+		t.Errorf("readPacket of an ended conn = %v, want io.EOF", err)
+	}
+	if _, err := readPacket(bufio.NewReader(bytes.NewReader([]byte{0, 0})), buf); err != io.ErrUnexpectedEOF {
+		t.Errorf("readPacket of a conn ended within the length = %v, want io.ErrUnexpectedEOF", err)
+	}
+	if _, err := readPacket(bufio.NewReader(bytes.NewReader([]byte{0, 0, 0, 4, 'a'})), buf); err != io.ErrUnexpectedEOF {
+		t.Errorf("readPacket of a conn ended within the packet = %v, want io.ErrUnexpectedEOF", err)
+	}
+}
+
+// Every packet of the relay goes through writePacket and readPacket, which must not allocate.
+func TestRelayPacketFramingDoesNotAllocate(t *testing.T) {
+	packet := make([]byte, 1400)
+	var frames bytes.Buffer
+	frames.Grow(2 * (4 + len(packet)))
+	w := bufio.NewWriterSize(&frames, 4+packetMax)
+	r := bufio.NewReaderSize(&frames, 4+packetMax)
+	buf := make([]byte, packetMax)
+	allocs := testing.AllocsPerRun(100, func() {
+		if err := writePacket(w, packet); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := readPacket(r, buf); err != nil || n != len(packet) {
+			t.Fatalf("readPacket = %d, %v, want %d, nil", n, err, len(packet))
+		}
+	})
+	if allocs != 0 {
+		t.Errorf("writing and reading a packet allocates %v times, want 0", allocs)
 	}
 }

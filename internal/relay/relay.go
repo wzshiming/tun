@@ -134,23 +134,30 @@ func (d *Device) Close() error {
 	return err
 }
 
-func writePacket(w io.Writer, p []byte) error {
+// writePacket writes p's frame to w; its length goes through w's own buffer, so a packet costs no allocation.
+func writePacket(w *bufio.Writer, p []byte) error {
 	if len(p) > packetMax {
 		return fmt.Errorf("tun: packet of %d bytes exceeds %d", len(p), packetMax)
 	}
-	if _, err := w.Write(binary.BigEndian.AppendUint32(nil, uint32(len(p)))); err != nil {
+	if _, err := w.Write(binary.BigEndian.AppendUint32(w.AvailableBuffer(), uint32(len(p)))); err != nil {
 		return err
 	}
 	_, err := w.Write(p)
 	return err
 }
 
-func readPacket(r io.Reader, buf []byte) (int, error) {
-	var size [4]byte
-	if _, err := io.ReadFull(r, size[:]); err != nil {
+// readPacket reads a frame from r into buf; its length is peeked from r's own buffer, so a packet costs no allocation.
+// Like io.ReadFull, it returns io.EOF for a conn ended between frames and io.ErrUnexpectedEOF for one ended within a frame's length.
+func readPacket(r *bufio.Reader, buf []byte) (int, error) {
+	size, err := r.Peek(4)
+	if err != nil {
+		if err == io.EOF && len(size) > 0 {
+			err = io.ErrUnexpectedEOF
+		}
 		return 0, err
 	}
-	n := binary.BigEndian.Uint32(size[:])
+	n := binary.BigEndian.Uint32(size)
+	r.Discard(4)
 	if n > packetMax {
 		return 0, fmt.Errorf("tun: packet frame of %d bytes exceeds %d", n, packetMax)
 	}
@@ -190,11 +197,13 @@ func Pump(dev wgtun.Device, conn net.Conn) error {
 	}()
 	go func() {
 		buf := make([]byte, pumpOffset+packetMax)
+		bufs := make([][]byte, 1)
 		r := bufio.NewReaderSize(conn, 4+packetMax)
 		for {
 			n, err := readPacket(r, buf[pumpOffset:])
 			if err == nil {
-				_, err = dev.Write([][]byte{buf[:pumpOffset+n]}, pumpOffset)
+				bufs[0] = buf[:pumpOffset+n]
+				_, err = dev.Write(bufs, pumpOffset)
 			}
 			if err != nil {
 				errc <- err
