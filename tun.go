@@ -45,6 +45,13 @@ type Config struct {
 	// Include lists the destinations within Bypass that are captured all the same, such as the NAT64 prefixes 64:ff9b::/96 and 64:ff9b:1::/48 within ::/8.
 	// A destination outside Bypass is captured whether listed or not.
 	Include []netip.Prefix `json:"include,omitempty"`
+	// Table is the routing table of Linux the capture routes go to, 0 for 7632238 (0x74756e); 252 to 255, the system's tables, are not allowed. Elsewhere it is ignored.
+	// Every TUN of a table shares the policy rules that send traffic to it, so a TUN beside another program that uses the default, or beside another TUN that must not share them, takes a table of its own.
+	Table int `json:"table,omitempty"`
+	// RulePriority is the priority of the policy rule of Linux that lets main's routes narrower than a default decide first, 0 for 32761, 1 to 32764 otherwise;
+	// the rules that send traffic to Table take the priority after it, and both come before main's rule at 32766. Elsewhere it is ignored.
+	// A TUN with a Table of its own wants a RulePriority of its own too: the rule at RulePriority names no table, and Clean or the closing of a TUN removes it once Table holds no other route.
+	RulePriority int `json:"rulePriority,omitempty"`
 }
 
 // DefaultConfig returns the Config of a TUN named "tun" with the addresses 198.18.0.1/30, of the benchmarking range of RFC 2544, and fd00:6a77:7761::1/64, a unique local address, an MTU of 1500,

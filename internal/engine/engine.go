@@ -4,6 +4,7 @@ package engine
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/netip"
 	"slices"
 	"strings"
@@ -21,6 +22,9 @@ type Config struct {
 	MTU       int            `json:"mtu"`
 	Bypass    []netip.Prefix `json:"bypass,omitempty"`
 	Include   []netip.Prefix `json:"include,omitempty"`
+
+	Table        int `json:"table,omitempty"`
+	RulePriority int `json:"rulePriority,omitempty"`
 }
 
 // Device is tun.Device, which it converts to, see there.
@@ -90,6 +94,14 @@ func Validate(cfg Config) error {
 		if !p.IsValid() {
 			return fmt.Errorf("tun: invalid include prefix %v", p)
 		}
+	}
+	// 252 to 255 are the tables compat, default, main and local.
+	if cfg.Table < 0 || int64(cfg.Table) > math.MaxUint32 || cfg.Table >= 252 && cfg.Table <= 255 {
+		return fmt.Errorf("tun: table %d is reserved or outside 1..4294967295", cfg.Table)
+	}
+	// The rules at RulePriority and the one after it must come before main's at 32766.
+	if cfg.RulePriority < 0 || cfg.RulePriority > 32764 {
+		return fmt.Errorf("tun: rule priority %d outside 1..32764", cfg.RulePriority)
 	}
 	return nil
 }

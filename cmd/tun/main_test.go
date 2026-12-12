@@ -159,3 +159,10 @@ func TestMainAcceptsTheQueueFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestMainAcceptsTheTableAndRulePriorityFlags(t *testing.T) {
+	args := []string{"-table=100", "-rule-priority=1000"}
+	if code, stderr := testRunMain(t, args...); code != testStopExitCode {
+		t.Errorf("main %q exited %d with stderr %q, want the flags accepted", args, code, stderr)
+	}
+}
