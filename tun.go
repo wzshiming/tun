@@ -55,6 +55,10 @@ type Config struct {
 	// RingCapacity is the size in bytes of each of the two rings of the Wintun session on Windows, which hold the packets not yet read in either direction:
 	// a power of two from 128 KiB to 64 MiB, or 0 for 8 MiB. A larger ring rides out longer stalls of the reader at a high rate, a smaller one costs less memory. Elsewhere it is ignored.
 	RingCapacity int `json:"ringCapacity,omitempty"`
+	// GUID is the GUID of the Wintun adapter on Windows, such as "6ba7b810-9dad-11d1-80b4-00c04fd430c8", in braces or not; empty derives it from Name.
+	// Windows keeps a network profile per GUID: a program that must not share the adapters of another program using this package, of the same Name, or that must keep the profile of an adapter it made before, gives its own.
+	// An adapter of Name that is there already is reused whatever its GUID. Elsewhere it is ignored.
+	GUID string `json:"guid,omitempty"`
 }
 
 // DefaultConfig returns the Config of a TUN named "tun" with the addresses 198.18.0.1/30, of the benchmarking range of RFC 2544, and fd00:6a77:7761::1/64, a unique local address, an MTU of 1500,

@@ -21,9 +21,13 @@ type Device struct {
 	adapter *wt.Adapter
 }
 
-// GUID is the adapter's GUID, fixed per name so Windows keeps one network profile for it and adapters of different names never share one.
+// GUID is the adapter's GUID of the name, fixed per name so Windows keeps one network profile for it and adapters of different names never share one.
 func GUID(name string) windows.GUID {
-	b := guid.FromName(name)
+	return windowsGUID(guid.FromName(name))
+}
+
+// windowsGUID is the windows.GUID of a UUID in the order of its text.
+func windowsGUID(b [16]byte) windows.GUID {
 	return windows.GUID{
 		Data1: binary.BigEndian.Uint32(b[0:4]),
 		Data2: binary.BigEndian.Uint16(b[4:6]),
@@ -32,13 +36,16 @@ func GUID(name string) windows.GUID {
 	}
 }
 
-// New creates the adapter of that name, with its tunnel type that name too and its GUID GUID(name), or reuses the one of that name,
-// and starts a session on it whose rings are of ringCapacity bytes each, DefaultRingCapacity for 0.
-func New(name string, mtu, ringCapacity int) (*Device, error) {
+// New creates the adapter of that name, with its tunnel type that name too and its GUID id, in the order of its text, or GUID(name) if id is all zeros,
+// or reuses the one of that name whatever its GUID, and starts a session on it whose rings are of ringCapacity bytes each, DefaultRingCapacity for 0.
+func New(name string, mtu, ringCapacity int, id [16]byte) (*Device, error) {
 	if ringCapacity == 0 {
 		ringCapacity = DefaultRingCapacity
 	}
 	g := GUID(name)
+	if id != ([16]byte{}) {
+		g = windowsGUID(id)
+	}
 	adapter, err := wt.CreateAdapter(name, name, &g)
 	if err != nil {
 		return nil, err

@@ -79,6 +79,10 @@ func TestValidate(t *testing.T) {
 		{"rejects ring capacity 128 MiB", func(c *Config) { c.RingCapacity = 0x8000000 }, true, "ring capacity"},
 		{"rejects a ring capacity that is no power of two", func(c *Config) { c.RingCapacity = 0x300000 }, true, "ring capacity"},
 		{"rejects a negative ring capacity", func(c *Config) { c.RingCapacity = -0x800000 }, true, "ring capacity"},
+		{"accepts a GUID", func(c *Config) { c.GUID = "6ba7b810-9dad-11d1-80b4-00c04fd430c8" }, false, ""},
+		{"accepts a GUID in braces", func(c *Config) { c.GUID = "{6BA7B810-9DAD-11D1-80B4-00C04FD430C8}" }, false, ""},
+		{"rejects a GUID without hyphens", func(c *Config) { c.GUID = "6ba7b8109dad11d180b400c04fd430c8" }, true, "GUID"},
+		{"rejects the nil GUID", func(c *Config) { c.GUID = "00000000-0000-0000-0000-000000000000" }, true, "GUID"},
 		{"rejects MTU 1279", func(c *Config) { c.MTU = 1279 }, true, ""},
 		{"rejects MTU 65536", func(c *Config) { c.MTU = 65536 }, true, ""},
 		{"accepts MTU 1280 with an unmasked bypass entry", func(c *Config) {

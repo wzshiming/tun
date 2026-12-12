@@ -14,3 +14,14 @@ func TestGUIDSpellsTheNameGUID(t *testing.T) {
 		t.Errorf("GUID(tt0) = %s, want %s", got, want)
 	}
 }
+
+func TestWindowsGUIDSpellsTheUUID(t *testing.T) {
+	const want = "{6BA7B810-9DAD-11D1-80B4-00C04FD430C8}"
+	b, err := guid.Parse(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := windowsGUID(b).String(); got != want {
+		t.Errorf("windowsGUID(%x) = %s, want %s", b, got, want)
+	}
+}
