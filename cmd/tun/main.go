@@ -18,6 +18,7 @@ import (
 	"github.com/wzshiming/netflow/relay"
 	"github.com/wzshiming/tun"
 	"github.com/wzshiming/tun/bypass"
+	"github.com/wzshiming/tun/elevated"
 )
 
 // addrList is the -addr flag: a list of prefixes, one per value.
@@ -51,8 +52,8 @@ type settings struct {
 }
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == tun.HelperCommand {
-		os.Exit(tun.Helper(os.Args[2:]))
+	if len(os.Args) > 1 && os.Args[1] == elevated.Command {
+		os.Exit(elevated.Helper(os.Args[2:]))
 	}
 
 	s := settings{tun: tun.DefaultConfig()}
@@ -98,7 +99,7 @@ func main() {
 	defer stop()
 
 	if err := run(ctx, s); err != nil {
-		if errors.Is(err, tun.ErrDenied) {
+		if errors.Is(err, elevated.ErrDenied) {
 			fmt.Fprintln(os.Stderr, "tun: the privilege prompt was refused; accept it or run as root/administrator")
 		} else {
 			// The errors of package tun say "tun:" already, as those of package tproxy say "tproxy:".
@@ -112,13 +113,13 @@ func main() {
 func run(ctx context.Context, s settings) error {
 	cfg := s.tun
 	if s.clean {
-		if err := tun.Clean(ctx, cfg); err != nil {
+		if err := elevated.Clean(ctx, cfg); err != nil {
 			return err
 		}
 		log.Printf("nothing of an earlier run is left")
 		return nil
 	}
-	dev, err := tun.Open(ctx, cfg)
+	dev, err := elevated.Open(ctx, cfg)
 	if err != nil {
 		return err
 	}

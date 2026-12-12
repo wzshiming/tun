@@ -3,42 +3,53 @@
 package engine
 
 import (
-	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"time"
 
-	"github.com/wzshiming/elevate/connect"
 	"github.com/wzshiming/tun/internal/frame"
 	"github.com/wzshiming/tun/internal/hook"
+	"github.com/wzshiming/tun/internal/privileged"
 )
 
 // helperClean is the argument after the socket that has the helper do what Clean does rather than open a TUN.
 const helperClean = "clean"
 
-// Helper runs the HelperCommand subcommand that Open and Clean launch as root.
-func Helper(args []string) int {
-	where, rest, err := connect.SplitArgs(args)
-	clean := len(rest) == 1 && rest[0] == helperClean
-	if err != nil || len(rest) != 0 && !clean {
-		fmt.Fprintln(os.Stderr, "usage: "+HelperCommand+" <absolute unix socket path> ["+helperClean+"]")
-		return 2
-	}
+// HelperUsage is how the helper is run, where to connect being the Args of a connect.Listener of github.com/wzshiming/elevate/connect.
+const HelperUsage = "usage: tun-helper <where to connect> [" + helperClean + "]"
+
+// Helper runs the helper that OpenElevated and CleanElevated launch as root, with args, its arguments past HelperCommand, which it connects back with dial, and returns its exit code.
+// Unless it runs as root it fails before connecting.
+func Helper(args []string, dial privileged.Dial) int {
 	if !hook.IsElevated() {
 		fmt.Fprintln(os.Stderr, "tun-helper: must run as root")
 		return 2
 	}
-	// CreateTUN would write the interface name to the file this names.
-	os.Unsetenv("WG_TUN_NAME_FILE")
-	c, _, err := connect.Dial(context.Background(), where)
+	c, args, err := dial(args)
+	if errors.Is(err, privileged.ErrUsage) {
+		fmt.Fprintln(os.Stderr, HelperUsage)
+		return 2
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "tun-helper:", err)
 		return 1
 	}
-	conn := c.(*net.UnixConn)
-	defer conn.Close()
+	defer c.Close()
+	clean := len(args) == 1 && args[0] == helperClean
+	if len(args) != 0 && !clean {
+		fmt.Fprintln(os.Stderr, HelperUsage)
+		return 2
+	}
+	conn, ok := c.(*net.UnixConn)
+	if !ok {
+		fmt.Fprintf(os.Stderr, "tun-helper: connected over %T, not a unix socket\n", c)
+		return 1
+	}
+	// CreateTUN would write the interface name to the file this names.
+	os.Unsetenv("WG_TUN_NAME_FILE")
 	conn.SetDeadline(time.Now().Add(helperDeadline))
 	if clean {
 		return cleanRequested(conn, unconfigure)

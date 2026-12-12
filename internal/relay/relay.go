@@ -39,8 +39,8 @@ type Device struct {
 	once   sync.Once
 	// closed tells Read and Write that their failure is the device's own Close.
 	closed atomic.Bool
-	// Exited, when set, yields once the process at the other end of the conn has exited; Close waits for it, for ExitTimeout at most.
-	Exited <-chan error
+	// Exited, when set, is closed once the process at the other end of the conn has exited; Close waits for it, for ExitTimeout at most.
+	Exited <-chan struct{}
 	// ExitTimeout bounds that wait.
 	ExitTimeout time.Duration
 }

@@ -1,4 +1,4 @@
-// Package engine is the TUN of package tun: it opens and configures the device, obtaining it from a privileged helper when the process is not root, and removes what a run left behind.
+// Package engine is the TUN of package tun: it opens and configures the device, obtaining it from a privileged helper when the process is not root and the caller gives one, and removes what a run left behind.
 package engine
 
 import (
@@ -8,14 +8,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/wzshiming/elevate"
 	wgtun "golang.zx2c4.com/wireguard/tun"
 
 	"github.com/wzshiming/netflow/prefixes"
 )
-
-// HelperCommand is tun.HelperCommand, see there.
-const HelperCommand = "tun-helper"
 
 // Config is tun.Config, which converts to it, see there.
 // It is what Open sends the helper, as JSON.
@@ -34,8 +30,8 @@ type Device struct {
 	Warnings  []string
 }
 
-// ErrDenied reports that the user declined the administrator prompt.
-var ErrDenied = elevate.ErrDenied
+// ErrNotElevated is the error of Open and Clean in a process without administrator privileges, which they need and do not prompt for; OpenElevated and CleanElevated prompt.
+var ErrNotElevated = errors.New("tun: configuring the TUN needs administrator privileges; run as root/administrator, or use package github.com/wzshiming/tun/elevated, which prompts for them")
 
 // ErrUnsupported reports a platform without TUN support.
 var ErrUnsupported = errors.ErrUnsupported

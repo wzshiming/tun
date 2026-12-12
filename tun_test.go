@@ -10,12 +10,6 @@ import (
 	"github.com/wzshiming/tun/internal/engine"
 )
 
-func TestHelperCommandIsTunHelper(t *testing.T) {
-	if HelperCommand != "tun-helper" {
-		t.Errorf("HelperCommand = %q, want tun-helper", HelperCommand)
-	}
-}
-
 // TestDefaultConfigIsValid checks that DefaultConfig opens as it is, that it leaves only the blocks of unrouted.Prefixes to the existing routes, private networks captured,
 // and that it captures the NAT64 prefix within them.
 func TestDefaultConfigIsValid(t *testing.T) {

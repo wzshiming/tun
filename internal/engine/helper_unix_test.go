@@ -54,13 +54,14 @@ func (g *ttSystemGuard) touched() []string {
 
 const ttNameFile = "/nonexistent/tt-wg-tun-name"
 
-// ttHelperRefuses checks Helper returns 2 without creating a device, running a command or unsetting WG_TUN_NAME_FILE.
+// ttHelperRefuses checks Helper fails without creating a device, running a command or unsetting WG_TUN_NAME_FILE:
+// with 2 for its usage, or with 1 for arguments that begin with where to connect but name nothing to connect to.
 func ttHelperRefuses(t *testing.T, args []string) {
 	t.Helper()
 	guard := ttGuardSystem(t)
 	t.Setenv("WG_TUN_NAME_FILE", ttNameFile)
-	if got := Helper(args); got != 2 {
-		t.Errorf("Helper(%q) = %d, want 2", args, got)
+	if got := ttHelper(args); got != 2 && got != 1 {
+		t.Errorf("Helper(%q) = %d, want 2 or 1", args, got)
 	}
 	if calls := guard.touched(); len(calls) != 0 {
 		t.Errorf("Helper(%q) reached the system: %q", args, calls)

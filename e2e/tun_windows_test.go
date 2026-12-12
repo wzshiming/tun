@@ -20,6 +20,7 @@ import (
 	"github.com/wzshiming/tun"
 	"github.com/wzshiming/tun/bypass"
 	"github.com/wzshiming/tun/internal/hook"
+	"github.com/wzshiming/tun/internal/privileged/launch"
 )
 
 // ttWinBypass keeps the runner's private networks off the TUN.
@@ -119,15 +120,15 @@ func (p *ttWinHelperProc) Wait() error {
 	return p.proc.Wait()
 }
 
-// ttWinHelperRecord makes Open take the helper path, launched through launch, so the test sees the helper exit.
-func ttWinHelperRecord(t *testing.T, launch func(context.Context, string, []string) (elevate.Proc, error)) <-chan struct{} {
+// ttWinHelperRecord makes Open take the helper path, launched through fake, so the test sees the helper exit.
+func ttWinHelperRecord(t *testing.T, fake func(context.Context, string, []string) (elevate.Proc, error)) <-chan struct{} {
 	t.Helper()
-	prevLaunch, prevElevated := hook.Launch, hook.IsElevated
-	t.Cleanup(func() { hook.Launch, hook.IsElevated = prevLaunch, prevElevated })
+	prevLaunch, prevElevated := launch.Launch, hook.IsElevated
+	t.Cleanup(func() { launch.Launch, hook.IsElevated = prevLaunch, prevElevated })
 	exited := make(chan struct{})
 	hook.IsElevated = func() bool { return false }
-	hook.Launch = func(ctx context.Context, exe string, args []string) (elevate.Proc, error) {
-		proc, err := launch(ctx, exe, args)
+	launch.Launch = func(ctx context.Context, exe string, args []string) (elevate.Proc, error) {
+		proc, err := fake(ctx, exe, args)
 		if err != nil {
 			return nil, err
 		}
@@ -136,7 +137,7 @@ func ttWinHelperRecord(t *testing.T, launch func(context.Context, string, []stri
 	return exited
 }
 
-// TestE2EWindowsHelper swaps hook.Launch and hook.IsElevated, so it must not run in parallel.
+// TestE2EWindowsHelper swaps launch.Launch and hook.IsElevated, so it must not run in parallel.
 func TestE2EWindowsHelper(t *testing.T) {
 	ttWinGate(t)
 	exited := ttWinHelperRecord(t, func(_ context.Context, exe string, args []string) (elevate.Proc, error) {
@@ -150,13 +151,15 @@ func TestE2EWindowsHelper(t *testing.T) {
 	ttWinHelperRun(t, exited)
 }
 
-// TestE2EWindowsHelperRunas swaps hook.Launch and hook.IsElevated, so it must not run in parallel.
+// TestE2EWindowsHelperRunas swaps launch.Launch and hook.IsElevated, so it must not run in parallel.
 func TestE2EWindowsHelperRunas(t *testing.T) {
 	ttWinGate(t)
 	if os.Getenv("TUN_E2E_RUNAS") != "1" {
 		t.Skip("set TUN_E2E_RUNAS=1 to launch the helper through ShellExecuteEx runas")
 	}
-	exited := ttWinHelperRecord(t, hook.Launch)
+	exited := ttWinHelperRecord(t, func(ctx context.Context, exe string, args []string) (elevate.Proc, error) {
+		return elevate.Launch(ctx, exe, args)
+	})
 	// A UAC prompt nobody answers must fail the test instead of hanging it.
 	guard := time.AfterFunc(2*time.Minute, func() { panic("TestE2EWindowsHelperRunas still running after 2 minutes; is a UAC prompt waiting?") })
 	defer guard.Stop()

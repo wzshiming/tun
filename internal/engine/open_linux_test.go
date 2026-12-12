@@ -48,14 +48,14 @@ func helperChild(t *testing.T) {
 	// Open runs unprivileged until it launches the helper, which runs as root.
 	var launched atomic.Bool
 	exited := make(chan int, 1)
-	prevLaunch, prevIsElevated := hook.Launch, hook.IsElevated
-	t.Cleanup(func() { hook.Launch, hook.IsElevated = prevLaunch, prevIsElevated })
+	prevLaunch, prevIsElevated := ttLaunch, hook.IsElevated
+	t.Cleanup(func() { ttLaunch, hook.IsElevated = prevLaunch, prevIsElevated })
 	hook.IsElevated = launched.Load
-	hook.Launch = func(_ context.Context, _ string, args []string) (elevate.Proc, error) {
+	ttLaunch = func(_ context.Context, _ string, args []string) (elevate.Proc, error) {
 		launched.Store(true)
 		proc := &ttRelayProc{done: make(chan struct{})}
 		go func() {
-			code := Helper(args[1:])
+			code := ttHelper(args[1:])
 			proc.err = ttRelayExit(code)
 			exited <- code
 			close(proc.done)
@@ -64,7 +64,7 @@ func helperChild(t *testing.T) {
 	}
 
 	cfg := Config{Addresses: ttPrefixes("198.18.0.1/30"), MTU: 1500, Bypass: ttPrefixes("10.0.0.0/8")}
-	dev, err := Open(t.Context(), cfg)
+	dev, err := OpenElevated(t.Context(), cfg, ttStart)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

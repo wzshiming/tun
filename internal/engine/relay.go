@@ -8,15 +8,12 @@ import (
 	"os"
 	"time"
 
-	"github.com/wzshiming/elevate"
-	"github.com/wzshiming/elevate/connect"
-
 	"github.com/wzshiming/tun/internal/frame"
-	"github.com/wzshiming/tun/internal/hook"
+	"github.com/wzshiming/tun/internal/privileged"
 	"github.com/wzshiming/tun/internal/relay"
 )
 
-// relayConnectTimeout bounds the wait for the helper to connect once it is launched, and then for its reply.
+// relayConnectTimeout bounds the wait for the reply of the helper.
 var relayConnectTimeout = 60 * time.Second
 
 // helperExitTimeout bounds how long closing a relayed device waits for the helper to remove its adapter and exit.
@@ -25,70 +22,13 @@ var helperExitTimeout = 5 * time.Second
 // helperDeadline bounds each exchange between the tun-helper and its parent.
 const helperDeadline = 10 * time.Second
 
-// openViaRelay launches exe's tun-helper and returns a Device relaying the packets of the TUN the helper opens.
-// hook.Launch may block on a prompt that cannot be cancelled, so ctx ends the wait without it.
-func openViaRelay(ctx context.Context, cfg Config, exe string) (*Device, error) {
-	ln, err := connect.Listen()
+// openViaRelay launches the helper with start and returns a Device relaying the packets of the TUN the helper opens.
+func openViaRelay(ctx context.Context, cfg Config, start privileged.Start) (*Device, error) {
+	h, err := start(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
-	defer ln.Close()
-
-	launch := hook.Launch
-	done := make(chan struct{})
-	defer close(done)
-	found := make(chan net.Conn)
-	go func() {
-		conn, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		select {
-		case found <- conn:
-		case <-done:
-			conn.Close()
-		}
-	}()
-
-	launched := make(chan error, 1)
-	exited := make(chan error, 1)
-	go func() {
-		// Wait must report the helper's real exit, which Close waits for, so the launch outlives ctx.
-		proc, err := launch(context.WithoutCancel(ctx), exe, append([]string{HelperCommand}, ln.Args()...))
-		launched <- err
-		if err != nil {
-			return
-		}
-		err = proc.Wait()
-		code := 0
-		if ee, ok := errors.AsType[*elevate.ExitError](err); ok {
-			code, err = ee.Code, nil
-		}
-		if err == nil {
-			err = fmt.Errorf("tun: tun helper exited with code %d before connecting", code)
-		}
-		exited <- err
-	}()
-
-	var conn net.Conn
-	var timeout <-chan time.Time
-	for conn == nil {
-		select {
-		case conn = <-found:
-		case err := <-launched:
-			if err != nil {
-				return nil, err
-			}
-			timeout = time.After(relayConnectTimeout)
-		case err := <-exited:
-			return nil, err
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-timeout:
-			return nil, fmt.Errorf("tun: tun helper did not connect within %v", relayConnectTimeout)
-		}
-	}
-	ln.Close()
+	conn := h.Conn()
 
 	var rep reply
 	conn.SetDeadline(time.Now().Add(relayConnectTimeout))
@@ -100,12 +40,12 @@ func openViaRelay(ctx context.Context, cfg Config, exe string) (*Device, error) 
 		err = errors.New(rep.Error)
 	}
 	if err != nil {
-		conn.Close()
+		h.Kill()
 		return nil, fmt.Errorf("tun: tun helper: %w", err)
 	}
 	conn.SetDeadline(time.Time{})
 	dev := relay.New(conn, rep.Name, cfg.MTU)
-	dev.Exited, dev.ExitTimeout = exited, helperExitTimeout
+	dev.Exited, dev.ExitTimeout = h.Done(), helperExitTimeout
 	return &Device{Device: dev, Interface: rep.Name, Warnings: rep.Warnings}, nil
 }
 

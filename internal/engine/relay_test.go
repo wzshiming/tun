@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -16,7 +17,6 @@ import (
 	wgtun "golang.zx2c4.com/wireguard/tun"
 
 	"github.com/wzshiming/tun/internal/frame"
-	"github.com/wzshiming/tun/internal/hook"
 )
 
 // ttRelayFakeDev is a wgtun.Device whose Read yields the packets sent to in and whose Write sends the packets to out.
@@ -111,12 +111,12 @@ func ttRelayExit(code int) error {
 	return &elevate.ExitError{Code: code}
 }
 
-// ttRelaySwapLaunch routes hook.Launch to launch until t ends, so its callers must not run in parallel.
+// ttRelaySwapLaunch routes ttLaunch to launch until t ends, so its callers must not run in parallel.
 func ttRelaySwapLaunch(t *testing.T, launch func(context.Context, string, []string) (elevate.Proc, error)) {
 	t.Helper()
-	prev := hook.Launch
-	t.Cleanup(func() { hook.Launch = prev })
-	hook.Launch = launch
+	prev := ttLaunch
+	t.Cleanup(func() { ttLaunch = prev })
+	ttLaunch = launch
 }
 
 // ttRelayLaunch returns a launch that records its arguments and runs serveHelper in a goroutine, connected back as Helper is.
@@ -152,13 +152,13 @@ func TestOpenViaRelayReturnsRelayedDevice(t *testing.T) {
 	cfg := ttDefaultConfig()
 	cfg.Name = "tt0"
 	ttRelaySwapLaunch(t, ttRelayLaunch(open, &args))
-	dev, err := openViaRelay(t.Context(), cfg, "/x/app.exe")
+	dev, err := openViaRelay(t.Context(), cfg, ttStartExe("/x/app.exe"))
 	if err != nil {
 		t.Fatalf("openViaRelay: %v", err)
 	}
 	defer dev.Close()
 	// What follows HelperCommand is where to connect back, which connect.Dial took above, and nothing of the helper's own.
-	if where, rest, err := connect.SplitArgs(args[min(2, len(args)):]); len(args) < 2 || args[0] != "/x/app.exe" || args[1] != HelperCommand || err != nil || len(where) == 0 || len(rest) != 0 {
+	if len(args) != 3 || args[0] != "/x/app.exe" || args[1] != HelperCommand || !filepath.IsAbs(args[2]) {
 		t.Fatalf("launch got %q, want [/x/app.exe tun-helper <the Args of an connect.Listener>]", args)
 	}
 	if dev.Interface != "tun" || len(dev.Warnings) != 1 || dev.Warnings[0] != "w1" {
@@ -223,7 +223,7 @@ func ttRelayOpenHeld(t *testing.T, release chan struct{}) *Device {
 		return &ttRelayHeldProc{proc, release}, nil
 	}
 	ttRelaySwapLaunch(t, launch)
-	dev, err := openViaRelay(t.Context(), ttDefaultConfig(), "x")
+	dev, err := openViaRelay(t.Context(), ttDefaultConfig(), ttStartExe("x"))
 	if err != nil {
 		t.Fatalf("openViaRelay: %v", err)
 	}
@@ -282,7 +282,7 @@ func TestRelayCloseWaitsForTheHelperAfterOpensCtxIsCancelled(t *testing.T) {
 		return &ttRelayCtxProc{proc, ctx, release}, nil
 	})
 	ctx, cancel := context.WithCancel(t.Context())
-	dev, err := openViaRelay(ctx, ttDefaultConfig(), "x")
+	dev, err := openViaRelay(ctx, ttDefaultConfig(), ttStartExe("x"))
 	cancel()
 	if err != nil {
 		t.Fatalf("openViaRelay: %v", err)
@@ -330,22 +330,16 @@ func TestOpenViaRelaySurfacesReplyError(t *testing.T) {
 	open := func(context.Context, Config) (*Device, error) { return nil, errors.New("no adapter today") }
 	var args []string
 	ttRelaySwapLaunch(t, ttRelayLaunch(open, &args))
-	_, err := openViaRelay(t.Context(), ttDefaultConfig(), "x")
+	_, err := openViaRelay(t.Context(), ttDefaultConfig(), ttStartExe("x"))
 	if err == nil || !strings.Contains(err.Error(), "no adapter today") {
 		t.Errorf("openViaRelay = %v, want the helper's error", err)
 	}
 }
 
 func TestOpenViaRelayPassesLaunchError(t *testing.T) {
-	ttRelaySwapLaunch(t, func(context.Context, string, []string) (elevate.Proc, error) { return nil, ErrDenied })
-	if _, err := openViaRelay(t.Context(), ttDefaultConfig(), "x"); !errors.Is(err, ErrDenied) {
-		t.Errorf("openViaRelay = %v, want ErrDenied", err)
-	}
-}
-
-func TestErrDeniedIsElevateErrDenied(t *testing.T) {
-	if ErrDenied != elevate.ErrDenied {
-		t.Errorf("ErrDenied = %p, want elevate.ErrDenied %p", ErrDenied, elevate.ErrDenied)
+	ttRelaySwapLaunch(t, func(context.Context, string, []string) (elevate.Proc, error) { return nil, elevate.ErrDenied })
+	if _, err := openViaRelay(t.Context(), ttDefaultConfig(), ttStartExe("x")); !errors.Is(err, elevate.ErrDenied) {
+		t.Errorf("openViaRelay = %v, want elevate.ErrDenied", err)
 	}
 }
 
@@ -360,24 +354,24 @@ func ttRelayExitedLaunch(err error) func(context.Context, string, []string) (ele
 
 func TestOpenViaRelayReportsHelperExitCode(t *testing.T) {
 	ttRelaySwapLaunch(t, ttRelayExitedLaunch(&elevate.ExitError{Code: 7, Stderr: "boom"}))
-	_, err := openViaRelay(t.Context(), ttDefaultConfig(), "x")
-	if err == nil || !strings.Contains(err.Error(), "exited with code 7 before connecting") {
-		t.Errorf("openViaRelay = %v, want an error saying the helper exited with code 7 before connecting", err)
+	_, err := openViaRelay(t.Context(), ttDefaultConfig(), ttStartExe("x"))
+	if ee, ok := errors.AsType[*elevate.ExitError](err); !ok || ee.Code != 7 || !strings.Contains(err.Error(), "exited before connecting") {
+		t.Errorf("openViaRelay = %v, want an *elevate.ExitError of code 7 saying the helper exited before connecting", err)
 	}
 }
 
-func TestOpenViaRelayReportsCleanHelperExitAsCode0(t *testing.T) {
+func TestOpenViaRelayReportsACleanHelperExitBeforeConnecting(t *testing.T) {
 	ttRelaySwapLaunch(t, ttRelayExitedLaunch(nil))
-	_, err := openViaRelay(t.Context(), ttDefaultConfig(), "x")
-	if err == nil || !strings.Contains(err.Error(), "exited with code 0 before connecting") {
-		t.Errorf("openViaRelay = %v, want an error saying the helper exited with code 0 before connecting", err)
+	_, err := openViaRelay(t.Context(), ttDefaultConfig(), ttStartExe("x"))
+	if err == nil || !strings.Contains(err.Error(), "exited before connecting") {
+		t.Errorf("openViaRelay = %v, want an error saying the helper exited before connecting", err)
 	}
 }
 
 func TestOpenViaRelayReturnsErrDeniedFromWait(t *testing.T) {
 	ttRelaySwapLaunch(t, ttRelayExitedLaunch(elevate.ErrDenied))
-	if _, err := openViaRelay(t.Context(), ttDefaultConfig(), "x"); !errors.Is(err, ErrDenied) {
-		t.Errorf("openViaRelay = %v, want ErrDenied", err)
+	if _, err := openViaRelay(t.Context(), ttDefaultConfig(), ttStartExe("x")); !errors.Is(err, elevate.ErrDenied) {
+		t.Errorf("openViaRelay = %v, want elevate.ErrDenied", err)
 	}
 }
 
@@ -386,13 +380,13 @@ func TestOpenViaRelayReturnsOnCancelDuringPrompt(t *testing.T) {
 	t.Cleanup(func() { close(prompt) })
 	ttRelaySwapLaunch(t, func(context.Context, string, []string) (elevate.Proc, error) {
 		<-prompt
-		return nil, ErrDenied
+		return nil, elevate.ErrDenied
 	})
 	ctx, cancel := context.WithCancel(t.Context())
 	time.AfterFunc(50*time.Millisecond, cancel)
 	done := make(chan error, 1)
 	go func() {
-		_, err := openViaRelay(ctx, ttDefaultConfig(), "x")
+		_, err := openViaRelay(ctx, ttDefaultConfig(), ttStartExe("x"))
 		done <- err
 	}()
 	select {
@@ -413,13 +407,13 @@ func TestOpenViaRelayUsesTheLauncherInstalledAtCallTime(t *testing.T) {
 		return func(context.Context, string, []string) (elevate.Proc, error) {
 			calls <- name
 			<-release
-			return nil, ErrDenied
+			return nil, elevate.ErrDenied
 		}
 	}
 	ttRelaySwapLaunch(t, launcher("A"))
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := openViaRelay(ctx, ttDefaultConfig(), "x"); !errors.Is(err, context.Canceled) {
+	if _, err := openViaRelay(ctx, ttDefaultConfig(), ttStartExe("x")); !errors.Is(err, context.Canceled) {
 		t.Errorf("openViaRelay = %v, want context.Canceled", err)
 	}
 	ttRelaySwapLaunch(t, launcher("B"))
@@ -440,7 +434,7 @@ func TestOpenViaRelayTimesOutWithoutConnection(t *testing.T) {
 	proc := &ttRelayProc{done: make(chan struct{})}
 	t.Cleanup(func() { close(proc.done) })
 	ttRelaySwapLaunch(t, func(context.Context, string, []string) (elevate.Proc, error) { return proc, nil })
-	_, err := openViaRelay(t.Context(), ttDefaultConfig(), "x")
+	_, err := openViaRelay(t.Context(), ttDefaultConfig(), ttStartExe("x"))
 	if err == nil || !strings.Contains(err.Error(), "did not connect") {
 		t.Errorf("openViaRelay = %v, want an error saying the helper did not connect", err)
 	}
