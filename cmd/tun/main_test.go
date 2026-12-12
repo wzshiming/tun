@@ -183,8 +183,12 @@ func TestMainHasTheRingCapacityFlagOnWindowsAlone(t *testing.T) {
 	}
 }
 
-func TestMainAcceptsTheGUIDFlag(t *testing.T) {
-	if code, stderr := testRunMain(t, "-guid={6BA7B810-9DAD-11D1-80B4-00C04FD430C8}"); code != testStopExitCode {
-		t.Errorf("main -guid exited %d with stderr %q, want the flag accepted", code, stderr)
+func TestMainHasTheGUIDFlagOnWindowsAlone(t *testing.T) {
+	code, stderr := testRunMain(t, "-guid={6BA7B810-9DAD-11D1-80B4-00C04FD430C8}")
+	if runtime.GOOS == "windows" && code != testStopExitCode {
+		t.Errorf("main -guid={6BA7B810-9DAD-11D1-80B4-00C04FD430C8} exited %d with stderr %q, want the flag accepted", code, stderr)
+	}
+	if runtime.GOOS != "windows" && code == testStopExitCode {
+		t.Errorf("main -guid={6BA7B810-9DAD-11D1-80B4-00C04FD430C8} parsed up to %s on %s, want no such flag", testStopFlag, runtime.GOOS)
 	}
 }
