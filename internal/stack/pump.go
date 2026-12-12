@@ -49,12 +49,18 @@ func injectPacket(ep *channel.Endpoint, packet []byte) {
 }
 
 // writePackets writes the packets the stack sends to dev, in batches of those already queued.
-// Its buffers hold a packet of the link MTU, which the stack never exceeds, rather than the 65535 bytes a device may read.
+// A packet takes at most the link MTU, which the stack never exceeds, but a buffer has room for 65535 bytes past offset when dev batches:
+// a Linux TUN with offloads coalesces the segments of a flow in a batch into the first one's buffer, which it can only grow within its capacity.
 // A write that fails loses its batch, which logf reports once for the failures in a row, unless ctx ended, as the device is closed under the write then.
 func writePackets(ctx context.Context, dev wgtun.Device, ep *channel.Endpoint, logf func(format string, args ...any)) {
+	mtu := int(ep.MTU())
 	bufs := make([][]byte, dev.BatchSize())
 	for i := range bufs {
-		bufs[i] = make([]byte, offset+int(ep.MTU()))
+		size := offset + mtu
+		if len(bufs) > 1 {
+			size = offset + 65535
+		}
+		bufs[i] = make([]byte, size)
 	}
 	batch := make([][]byte, 0, len(bufs))
 	failing := false
@@ -62,7 +68,7 @@ func writePackets(ctx context.Context, dev wgtun.Device, ep *channel.Endpoint, l
 		batch = batch[:0]
 		for pkt != nil {
 			// A packet over the MTU would be cut short, so it is dropped instead.
-			if buf := bufs[len(batch)]; pkt.Size() <= len(buf)-offset {
+			if buf := bufs[len(batch)]; pkt.Size() <= mtu {
 				n := offset
 				for _, view := range pkt.AsSlices() {
 					n += copy(buf[n:], view)

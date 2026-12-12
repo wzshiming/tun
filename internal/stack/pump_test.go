@@ -2,12 +2,17 @@ package stack
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"testing"
 	"time"
+
+	"gvisor.dev/gvisor/pkg/buffer"
+	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
+	"gvisor.dev/gvisor/pkg/tcpip/stack"
 )
 
-// Serve writes through buffers of the link MTU, so a packet that fills the MTU, and the fragments of one that exceeds it, must come through whole.
+// Serve writes a packet of at most the link MTU, so a packet that fills the MTU, and the fragments of one that exceeds it, must come through whole.
 func TestServeWritesPacketsUpToTheMTUAndFragmentsLargerOnes(t *testing.T) {
 	env := testServe(t, Options{})
 	for _, tc := range []struct {
@@ -39,5 +44,46 @@ func TestServeWritesPacketsUpToTheMTUAndFragmentsLargerOnes(t *testing.T) {
 				t.Errorf("echo = %d bytes, want the %d sent%s", n, len(want), env.returned())
 			}
 		})
+	}
+}
+
+// capDevice records the room past offset of the buffers it is written.
+type capDevice struct {
+	writeFailDevice
+	batch int
+	room  chan int
+}
+
+func (d *capDevice) BatchSize() int { return d.batch }
+
+func (d *capDevice) Write(bufs [][]byte, offset int) (int, error) {
+	for _, b := range bufs {
+		d.room <- cap(b) - offset
+	}
+	return len(bufs), nil
+}
+
+// A Linux TUN with offloads coalesces a flow's segments into the first one's buffer, within its capacity, so a batching device gets room for 65535 bytes; one that takes a packet at a time, the MTU's.
+func TestWritePacketsLeavesABatchingDeviceRoomToCoalesce(t *testing.T) {
+	for _, tc := range []struct{ batch, room int }{{1, testMTU}, {testBatch, 65535}} {
+		dev := &capDevice{batch: tc.batch, room: make(chan int, 1)}
+		ep := channel.New(16, testMTU, "")
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			writePackets(ctx, dev, ep, func(string, ...any) {})
+		}()
+		pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData([]byte{0x45, 0, 0, 20})})
+		var pkts stack.PacketBufferList
+		pkts.PushBack(pkt)
+		ep.WritePackets(pkts)
+		pkt.DecRef()
+		if got := testReceive(t, dev.room, "the device write of a queued packet"); got != tc.room {
+			t.Errorf("BatchSize %d: buffer room past offset = %d, want %d", tc.batch, got, tc.room)
+		}
+		cancel()
+		<-done
+		ep.Close()
 	}
 }
