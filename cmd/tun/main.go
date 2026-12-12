@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 
@@ -67,8 +68,11 @@ func main() {
 	flag.Var(bypassed, "bypass", "destination CIDRs or IPs left to the existing routes, comma-separated and repeatable; any given replace the defaults, which \"default\" names, and an empty value given alone leaves none")
 	flag.Var(included, "include", "destination CIDRs or IPs within -bypass captured all the same, comma-separated and repeatable; any given replace the defaults, which \"default\" names, and an empty value given alone leaves none")
 	flag.StringVar(&cfg.Name, "name", cfg.Name, "interface name (ignored on macOS)")
-	flag.IntVar(&cfg.Table, "table", cfg.Table, "Linux routing table of the capture routes, given -clean too (0 means 7632238; ignored elsewhere)")
-	flag.IntVar(&cfg.RulePriority, "rule-priority", cfg.RulePriority, "priority of the first Linux policy rule, the others taking the next one, given -clean too (0 means 32761; ignored elsewhere)")
+	// The flags of what only one system configures are that system's alone.
+	if runtime.GOOS == "linux" {
+		flag.IntVar(&cfg.Table, "table", cfg.Table, "routing table of the capture routes, given -clean too (0 means 7632238)")
+		flag.IntVar(&cfg.RulePriority, "rule-priority", cfg.RulePriority, "priority of the first policy rule, the others taking the next one, given -clean too (0 means 32761)")
+	}
 	s.relay.ICMP = true
 	relayFlags(flag.CommandLine, &s.relay)
 	flag.DurationVar(&s.serve.AnswerTimeout, "answer-timeout", 0, "how long a TCP connection may wait for its target to be dialled (0 means 30s)")
