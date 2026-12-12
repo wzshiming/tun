@@ -491,3 +491,75 @@ func TestRelayPacketFramingDoesNotAllocate(t *testing.T) {
 		t.Errorf("writing and reading a packet allocates %v times, want 0", allocs)
 	}
 }
+
+// ttRelayBatchDev is a wgtun.Device of a BatchSize of 8 that records the packets of each Write as one batch and never has a packet to read.
+type ttRelayBatchDev struct {
+	*ttRelayFakeDev
+	batches chan [][]byte
+}
+
+func (d ttRelayBatchDev) BatchSize() int { return 8 }
+
+func (d ttRelayBatchDev) Write(bufs [][]byte, offset int) (int, error) {
+	batch := make([][]byte, len(bufs))
+	for i, b := range bufs {
+		batch[i] = bytes.Clone(b[offset:])
+	}
+	d.batches <- batch
+	return len(bufs), nil
+}
+
+// ttRelayPumpFrames pumps frames, written to the conn at once, into a ttRelayBatchDev and returns its batches and Pump's result once the conn ends.
+func ttRelayPumpFrames(t *testing.T, frames []byte) ([][][]byte, error) {
+	t.Helper()
+	a, b := net.Pipe()
+	dev := ttRelayBatchDev{ttRelayNewFakeDev(), make(chan [][]byte, 16)}
+	defer dev.Close()
+	pumped := make(chan error, 1)
+	go func() { pumped <- Pump(dev, b) }()
+	go func() {
+		a.Write(frames)
+		a.Close()
+	}()
+	select {
+	case err := <-pumped:
+		close(dev.batches)
+		var batches [][][]byte
+		for batch := range dev.batches {
+			batches = append(batches, batch)
+		}
+		return batches, err
+	case <-time.After(5 * time.Second):
+		t.Fatal("Pump still running 5s after the conn ended")
+		return nil, nil
+	}
+}
+
+func TestPumpWritesThePacketsBufferedTogetherInOneBatch(t *testing.T) {
+	batches, _ := ttRelayPumpFrames(t, ttRelayFrames([]byte("a"), []byte("b"), []byte("c")))
+	if len(batches) != 1 || len(batches[0]) != 3 || string(batches[0][0]) != "a" || string(batches[0][1]) != "b" || string(batches[0][2]) != "c" {
+		t.Fatalf("batches = %q, want [[a b c]]", batches)
+	}
+}
+
+func TestPumpBatchesAtMostTheDevicesBatchSize(t *testing.T) {
+	packets := make([][]byte, 10)
+	for i := range packets {
+		packets[i] = []byte{byte('a' + i)}
+	}
+	batches, _ := ttRelayPumpFrames(t, ttRelayFrames(packets...))
+	if len(batches) != 2 || len(batches[0]) != 8 || len(batches[1]) != 2 || string(batches[1][1]) != "j" {
+		t.Fatalf("batches = %q, want 8 packets, then 2 ending in j", batches)
+	}
+}
+
+func TestPumpWritesThePacketsBeforeAnOversizedFrame(t *testing.T) {
+	frames := append(ttRelayFrames([]byte("good")), 0xff, 0xff, 0xff, 0xff)
+	batches, err := ttRelayPumpFrames(t, frames)
+	if len(batches) != 1 || len(batches[0]) != 1 || string(batches[0][0]) != "good" {
+		t.Fatalf("batches = %q, want [[good]]", batches)
+	}
+	if err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("Pump = %v, want an error that the frame exceeds the limit", err)
+	}
+}

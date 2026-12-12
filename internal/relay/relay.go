@@ -196,14 +196,28 @@ func Pump(dev wgtun.Device, conn net.Conn) error {
 		}
 	}()
 	go func() {
-		buf := make([]byte, pumpOffset+packetMax)
-		bufs := make([][]byte, 1)
+		// The packets already buffered whole are written along with the first, in one Write of the device.
+		bufs := make([][]byte, dev.BatchSize())
+		for i := range bufs {
+			bufs[i] = make([]byte, pumpOffset+packetMax)
+		}
+		batch := make([][]byte, 0, len(bufs))
 		r := bufio.NewReaderSize(conn, 4+packetMax)
 		for {
-			n, err := readPacket(r, buf[pumpOffset:])
-			if err == nil {
-				bufs[0] = buf[:pumpOffset+n]
-				_, err = dev.Write(bufs, pumpOffset)
+			batch = batch[:0]
+			var err error
+			for len(batch) == 0 || len(batch) < len(bufs) && buffered(r) {
+				var n int
+				if n, err = readPacket(r, bufs[len(batch)][pumpOffset:]); err != nil {
+					break
+				}
+				batch = append(batch, bufs[len(batch)][:pumpOffset+n])
+			}
+			// The packets read before a failure still reach the device.
+			if len(batch) > 0 {
+				if _, werr := dev.Write(batch, pumpOffset); err == nil {
+					err = werr
+				}
 			}
 			if err != nil {
 				errc <- err
