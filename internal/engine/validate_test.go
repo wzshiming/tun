@@ -73,6 +73,12 @@ func TestValidate(t *testing.T) {
 		{"accepts rule priority 32764", func(c *Config) { c.RulePriority = 32764 }, false, ""},
 		{"rejects rule priority 32765", func(c *Config) { c.RulePriority = 32765 }, true, "priority"},
 		{"rejects a negative rule priority", func(c *Config) { c.RulePriority = -1 }, true, "priority"},
+		{"accepts ring capacity 128 KiB", func(c *Config) { c.RingCapacity = 0x20000 }, false, ""},
+		{"accepts ring capacity 64 MiB", func(c *Config) { c.RingCapacity = 0x4000000 }, false, ""},
+		{"rejects ring capacity 64 KiB", func(c *Config) { c.RingCapacity = 0x10000 }, true, "ring capacity"},
+		{"rejects ring capacity 128 MiB", func(c *Config) { c.RingCapacity = 0x8000000 }, true, "ring capacity"},
+		{"rejects a ring capacity that is no power of two", func(c *Config) { c.RingCapacity = 0x300000 }, true, "ring capacity"},
+		{"rejects a negative ring capacity", func(c *Config) { c.RingCapacity = -0x800000 }, true, "ring capacity"},
 		{"rejects MTU 1279", func(c *Config) { c.MTU = 1279 }, true, ""},
 		{"rejects MTU 65536", func(c *Config) { c.MTU = 65536 }, true, ""},
 		{"accepts MTU 1280 with an unmasked bypass entry", func(c *Config) {

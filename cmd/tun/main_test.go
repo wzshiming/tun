@@ -172,3 +172,9 @@ func TestMainHasTheTableAndRulePriorityFlagsOnLinuxAlone(t *testing.T) {
 		}
 	}
 }
+
+func TestMainAcceptsTheRingCapacityFlag(t *testing.T) {
+	if code, stderr := testRunMain(t, "-ring-capacity=33554432"); code != testStopExitCode {
+		t.Errorf("main -ring-capacity=33554432 exited %d with stderr %q, want the flag accepted", code, stderr)
+	}
+}

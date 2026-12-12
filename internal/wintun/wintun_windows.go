@@ -12,8 +12,8 @@ import (
 	"github.com/wzshiming/tun/internal/ring"
 )
 
-// ringCapacity is the size of each of the session's rings, 8 MiB.
-const ringCapacity = 0x800000
+// DefaultRingCapacity is the size of each of the session's rings New takes for 0, 8 MiB.
+const DefaultRingCapacity = 0x800000
 
 // Device is a wgtun.Device over a Wintun adapter's session.
 type Device struct {
@@ -32,14 +32,18 @@ func GUID(name string) windows.GUID {
 	}
 }
 
-// New creates the adapter of that name, with its tunnel type that name too and its GUID GUID(name), or reuses the one of that name, and starts a session on it.
-func New(name string, mtu int) (*Device, error) {
+// New creates the adapter of that name, with its tunnel type that name too and its GUID GUID(name), or reuses the one of that name,
+// and starts a session on it whose rings are of ringCapacity bytes each, DefaultRingCapacity for 0.
+func New(name string, mtu, ringCapacity int) (*Device, error) {
+	if ringCapacity == 0 {
+		ringCapacity = DefaultRingCapacity
+	}
 	g := GUID(name)
 	adapter, err := wt.CreateAdapter(name, name, &g)
 	if err != nil {
 		return nil, err
 	}
-	session, err := adapter.StartSession(ringCapacity)
+	session, err := adapter.StartSession(uint32(ringCapacity))
 	if err != nil {
 		adapter.Close()
 		return nil, err
