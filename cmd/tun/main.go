@@ -87,7 +87,6 @@ func main() {
 	cfg.Bypass = bypassed.get()
 	cfg.Include = included.get()
 	s.serve.MTU = cfg.MTU
-	s.serve.Logger = log.Default()
 	// The OS that routes the device's own addresses into it expects them to answer ICMP echo, and the ready page is next to them.
 	for _, address := range cfg.Addresses {
 		s.relay.Echo = append(s.relay.Echo, address.Addr())
