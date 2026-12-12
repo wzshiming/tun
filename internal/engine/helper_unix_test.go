@@ -59,7 +59,7 @@ func ttHelperRefuses(t *testing.T, args []string) {
 	t.Helper()
 	guard := ttGuardSystem(t)
 	t.Setenv("WG_TUN_NAME_FILE", ttNameFile)
-	if got := Helper(args); got != 2 {
+	if got := ttHelper(args); got != 2 {
 		t.Errorf("Helper(%q) = %d, want 2", args, got)
 	}
 	if calls := guard.touched(); len(calls) != 0 {

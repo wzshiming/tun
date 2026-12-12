@@ -52,7 +52,7 @@ type settings struct {
 }
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == elevated.HelperCommand {
+	if len(os.Args) > 1 && os.Args[1] == elevated.Command {
 		os.Exit(elevated.Helper(os.Args[2:]))
 	}
 

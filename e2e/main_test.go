@@ -9,7 +9,7 @@ import (
 
 // TestMain runs the helper when Open launches this binary as one.
 func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && os.Args[1] == elevated.HelperCommand {
+	if len(os.Args) > 1 && os.Args[1] == elevated.Command {
 		os.Exit(elevated.Helper(os.Args[2:]))
 	}
 	os.Exit(m.Run())

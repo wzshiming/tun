@@ -17,14 +17,14 @@ import (
 	"github.com/wzshiming/tun/internal/hook"
 )
 
-// ttWinHelperSwap makes the process look unelevated and routes hook.Launch to fake; it returns the recorded launches.
+// ttWinHelperSwap makes the process look unelevated and routes ttLaunch to fake; it returns the recorded launches.
 func ttWinHelperSwap(t *testing.T, fake func(ctx context.Context, exe string, args []string) (elevate.Proc, error)) *[][]string {
 	t.Helper()
-	prevLaunch, prevIsElevated := hook.Launch, hook.IsElevated
-	t.Cleanup(func() { hook.Launch, hook.IsElevated = prevLaunch, prevIsElevated })
+	prevLaunch, prevIsElevated := ttLaunch, hook.IsElevated
+	t.Cleanup(func() { ttLaunch, hook.IsElevated = prevLaunch, prevIsElevated })
 	var calls [][]string
 	hook.IsElevated = func() bool { return false }
-	hook.Launch = func(ctx context.Context, exe string, args []string) (elevate.Proc, error) {
+	ttLaunch = func(ctx context.Context, exe string, args []string) (elevate.Proc, error) {
 		calls = append(calls, append([]string{exe}, args...))
 		return fake(ctx, exe, args)
 	}
@@ -38,7 +38,7 @@ func TestHelperRejectsWrongArgs(t *testing.T) {
 	}
 	defer ln.Close()
 	for _, args := range [][]string{nil, {`relative\s`}, append(ln.Args(), "x")} {
-		if got := Helper(args); got != 2 {
+		if got := ttHelper(args); got != 2 {
 			t.Errorf("Helper(%q) = %d, want 2", args, got)
 		}
 	}
@@ -53,7 +53,7 @@ func TestHelperRefusesToRunUnelevated(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	if got := Helper(ln.Args()); got != 2 {
+	if got := ttHelper(ln.Args()); got != 2 {
 		t.Errorf("Helper unelevated = %d, want 2", got)
 	}
 	ln.SetDeadline(time.Now().Add(100 * time.Millisecond))
@@ -64,10 +64,10 @@ func TestHelperRefusesToRunUnelevated(t *testing.T) {
 }
 
 func TestOpenReturnsValidationErrorWithoutElevating(t *testing.T) {
-	calls := ttWinHelperSwap(t, func(context.Context, string, []string) (elevate.Proc, error) { return nil, ErrDenied })
+	calls := ttWinHelperSwap(t, func(context.Context, string, []string) (elevate.Proc, error) { return nil, elevate.ErrDenied })
 	cfg := ttDefaultConfig()
 	cfg.MTU = 0
-	if _, err := OpenElevated(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "MTU") {
+	if _, err := OpenElevated(t.Context(), cfg, ttStart); err == nil || !strings.Contains(err.Error(), "MTU") {
 		t.Errorf("Open = %v, want the MTU validation error", err)
 	}
 	if len(*calls) != 0 {
@@ -77,8 +77,8 @@ func TestOpenReturnsValidationErrorWithoutElevating(t *testing.T) {
 
 func TestOpenElevatesTestBinaryAndReturnsDenied(t *testing.T) {
 	calls := ttWinHelperSwap(t, func(context.Context, string, []string) (elevate.Proc, error) { return nil, elevate.ErrDenied })
-	if _, err := OpenElevated(t.Context(), ttDefaultConfig()); !errors.Is(err, ErrDenied) {
-		t.Errorf("Open = %v, want ErrDenied", err)
+	if _, err := OpenElevated(t.Context(), ttDefaultConfig(), ttStart); !errors.Is(err, elevate.ErrDenied) {
+		t.Errorf("Open = %v, want elevate.ErrDenied", err)
 	}
 	exe, err := os.Executable()
 	if err == nil {
@@ -94,8 +94,8 @@ func TestOpenElevatesTestBinaryAndReturnsDenied(t *testing.T) {
 	if len(got) < 2 || got[0] != exe || got[1] != HelperCommand {
 		t.Fatalf("elevate got %q, want [%s tun-helper <where to connect>]", got, exe)
 	}
-	if _, rest, err := connect.SplitArgs(got[2:]); err != nil || len(rest) != 0 {
-		t.Errorf("elevate got %q, want where to connect alone after tun-helper; SplitArgs = %q, %v", got, rest, err)
+	if len(got) != 3 || !filepath.IsAbs(got[2]) {
+		t.Errorf("elevate got %q, want where to connect alone after tun-helper", got)
 	}
 }
 
@@ -106,7 +106,7 @@ func TestOpenRelaysThroughHelper(t *testing.T) {
 	}
 	var launched []string
 	ttWinHelperSwap(t, ttRelayLaunch(open, &launched))
-	dev, err := OpenElevated(t.Context(), ttDefaultConfig())
+	dev, err := OpenElevated(t.Context(), ttDefaultConfig(), ttStart)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -133,7 +133,7 @@ func TestOpenRelaysThroughHelper(t *testing.T) {
 
 func TestOpenReportsHelperExitCode(t *testing.T) {
 	ttWinHelperSwap(t, ttRelayExitedLaunch(&elevate.ExitError{Code: 7, Stderr: "boom"}))
-	if _, err := OpenElevated(t.Context(), ttDefaultConfig()); err == nil || !strings.Contains(err.Error(), "code 7") {
+	if _, err := OpenElevated(t.Context(), ttDefaultConfig(), ttStart); err == nil || !strings.Contains(err.Error(), "exited 7") {
 		t.Errorf("Open = %v, want an error naming exit code 7", err)
 	}
 }
@@ -143,11 +143,11 @@ func TestOpenReturnsCtxErrWhileWaiting(t *testing.T) {
 	t.Cleanup(func() { close(prompt) })
 	ttWinHelperSwap(t, func(context.Context, string, []string) (elevate.Proc, error) {
 		<-prompt
-		return nil, ErrDenied
+		return nil, elevate.ErrDenied
 	})
 	ctx, cancel := context.WithCancel(t.Context())
 	time.AfterFunc(50*time.Millisecond, cancel)
-	if _, err := OpenElevated(ctx, ttDefaultConfig()); !errors.Is(err, context.Canceled) {
+	if _, err := OpenElevated(ctx, ttDefaultConfig(), ttStart); !errors.Is(err, context.Canceled) {
 		t.Errorf("Open = %v, want context.Canceled", err)
 	}
 }

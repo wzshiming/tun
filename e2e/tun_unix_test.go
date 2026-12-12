@@ -22,9 +22,10 @@ import (
 	"github.com/wzshiming/tun"
 	"github.com/wzshiming/tun/bypass"
 	"github.com/wzshiming/tun/internal/hook"
+	"github.com/wzshiming/tun/internal/privileged/launch"
 )
 
-// TestE2EHelper swaps hook.Launch, so it must not run in parallel.
+// TestE2EHelper swaps launch.Launch, so it must not run in parallel.
 func TestE2EHelper(t *testing.T) {
 	ttGate(t)
 	if hook.IsElevated() {
@@ -40,9 +41,9 @@ func TestE2EHelper(t *testing.T) {
 	if err != nil {
 		t.Skipf("starts its helper with sudo -n, which needs passwordless sudo: %v", err)
 	}
-	prev := hook.Launch
-	t.Cleanup(func() { hook.Launch = prev })
-	hook.Launch = func(ctx context.Context, exe string, args []string) (elevate.Proc, error) {
+	prev := launch.Launch
+	t.Cleanup(func() { launch.Launch = prev })
+	launch.Launch = func(ctx context.Context, exe string, args []string) (elevate.Proc, error) {
 		cmd := exec.CommandContext(ctx, sudo, append([]string{"-n", exe}, args...)...)
 		cmd.Stderr = os.Stderr
 		if err := cmd.Start(); err != nil {
