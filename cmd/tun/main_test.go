@@ -147,3 +147,15 @@ func TestMainAcceptsTheBypassAndIncludeFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestMainAcceptsTheQueueFlags(t *testing.T) {
+	args := []string{"-session-queue-len=256", "-max-tcp-handshakes=4096", "-link-queue-len=2048"}
+	if code, stderr := testRunMain(t, args...); code != testStopExitCode {
+		t.Errorf("main %q exited %d with stderr %q, want the flags accepted", args, code, stderr)
+	}
+	for _, arg := range []string{"-session-queue-len=x", "-max-tcp-handshakes=x", "-link-queue-len=x"} {
+		if code, _ := testRunMain(t, arg); code == testStopExitCode {
+			t.Errorf("main %s parsed up to %s, want the value rejected", arg, testStopFlag)
+		}
+	}
+}
