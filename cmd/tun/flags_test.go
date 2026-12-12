@@ -68,7 +68,7 @@ func TestRelayFlags(t *testing.T) {
 	if c.DNSFilterA || c.DNSFilterAAAA {
 		t.Fatalf("parsed %+v, want no DNS filter by default", c)
 	}
-	c, err = parse(false, "-dns-filter-a", "-dns-filter-aaaa")
+	c, err = parse(false, "-dns-filter-ipv4", "-dns-filter-ipv6")
 	if err != nil || !c.DNSFilterA || !c.DNSFilterAAAA {
 		t.Fatalf("parsed %+v, %v; want both DNS filters", c, err)
 	}
