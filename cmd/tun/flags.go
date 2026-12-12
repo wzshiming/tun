@@ -95,6 +95,8 @@ func relayFlags(fs *flag.FlagSet, c *relay.Config) {
 	fs.IntVar(&c.DNSCacheSize, "dns-cache-size", 0, "most DNS replies kept to answer later queries (0 means 4096, negative disables the cache)")
 	fs.DurationVar(&c.DNSStale, "dns-stale", 0, "how long past its lifetime a kept DNS reply still answers while the server gives no new one (0 means 24h, negative not at all)")
 	fs.DurationVar(&c.DNSFailedFor, "dns-failed-for", 0, "how long a -dns server that failed to answer is asked after the others (0 means 30s, negative not at all)")
+	fs.BoolVar(&c.DNSFilterA, "dns-filter-a", false, "keep the IPv4 addresses out of the DNS answers, for a path out without IPv4: A queries get no records, and A records and ipv4hint are taken out of other replies")
+	fs.BoolVar(&c.DNSFilterAAAA, "dns-filter-aaaa", false, "keep the IPv6 addresses out of the DNS answers, for a path out without IPv6: AAAA queries get no records, and AAAA records and ipv6hint are taken out of other replies")
 	fs.DurationVar(&c.TCPHalfCloseIdle, "tcp-half-close-idle", 0, "how long a half-closed TCP connection may idle (0 means 60s)")
 	fs.DurationVar(&c.UDPIdle, "udp-idle", 0, "how long a UDP session may idle (0 means 60s)")
 	if c.ICMP {
