@@ -12,6 +12,8 @@ import (
 	wgtun "golang.zx2c4.com/wireguard/tun"
 
 	"github.com/wzshiming/netflow/prefixes"
+
+	"github.com/wzshiming/tun/internal/guid"
 )
 
 // Config is tun.Config, which converts to it, see there.
@@ -23,9 +25,10 @@ type Config struct {
 	Bypass    []netip.Prefix `json:"bypass,omitempty"`
 	Include   []netip.Prefix `json:"include,omitempty"`
 
-	Table        int `json:"table,omitempty"`
-	RulePriority int `json:"rulePriority,omitempty"`
-	RingCapacity int `json:"ringCapacity,omitempty"`
+	Table        int    `json:"table,omitempty"`
+	RulePriority int    `json:"rulePriority,omitempty"`
+	RingCapacity int    `json:"ringCapacity,omitempty"`
+	GUID         string `json:"guid,omitempty"`
 }
 
 // Device is tun.Device, which it converts to, see there.
@@ -107,6 +110,11 @@ func Validate(cfg Config) error {
 	// Wintun takes a power of two from 128 KiB to 64 MiB.
 	if c := cfg.RingCapacity; c != 0 && (c < 0x20000 || c > 0x4000000 || c&(c-1) != 0) {
 		return fmt.Errorf("tun: ring capacity %d is not a power of two from 131072 to 67108864", c)
+	}
+	if cfg.GUID != "" {
+		if _, err := guid.Parse(cfg.GUID); err != nil {
+			return fmt.Errorf("tun: %w", err)
+		}
 	}
 	return nil
 }

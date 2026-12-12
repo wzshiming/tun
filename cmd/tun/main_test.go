@@ -182,3 +182,9 @@ func TestMainHasTheRingCapacityFlagOnWindowsAlone(t *testing.T) {
 		t.Errorf("main -ring-capacity=33554432 parsed up to %s on %s, want no such flag", testStopFlag, runtime.GOOS)
 	}
 }
+
+func TestMainAcceptsTheGUIDFlag(t *testing.T) {
+	if code, stderr := testRunMain(t, "-guid={6BA7B810-9DAD-11D1-80B4-00C04FD430C8}"); code != testStopExitCode {
+		t.Errorf("main -guid exited %d with stderr %q, want the flag accepted", code, stderr)
+	}
+}

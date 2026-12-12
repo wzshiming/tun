@@ -76,6 +76,7 @@ func main() {
 	if runtime.GOOS == "windows" {
 		flag.IntVar(&cfg.RingCapacity, "ring-capacity", cfg.RingCapacity, "bytes of each Wintun ring, a power of two from 131072 to 67108864 (0 means 8 MiB)")
 	}
+	flag.StringVar(&cfg.GUID, "guid", cfg.GUID, "GUID of the Wintun adapter (default derived from -name; ignored outside Windows)")
 	s.relay.ICMP = true
 	relayFlags(flag.CommandLine, &s.relay)
 	flag.DurationVar(&s.serve.AnswerTimeout, "answer-timeout", 0, "how long a TCP connection may wait for its target to be dialled (0 means 30s)")

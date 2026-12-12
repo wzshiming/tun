@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 
+	"github.com/wzshiming/tun/internal/guid"
 	"github.com/wzshiming/tun/internal/ipconfig"
 	"github.com/wzshiming/tun/internal/wintun"
 )
@@ -12,7 +13,12 @@ func openLocal(ctx context.Context, cfg Config) (*Device, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	dev, err := wintun.New(cfg.name(), cfg.MTU, cfg.RingCapacity)
+	// Validate checked the GUID; an empty one leaves id all zeros, which takes the GUID of the name.
+	var id [16]byte
+	if cfg.GUID != "" {
+		id, _ = guid.Parse(cfg.GUID)
+	}
+	dev, err := wintun.New(cfg.name(), cfg.MTU, cfg.RingCapacity, id)
 	if err != nil {
 		return nil, err
 	}
