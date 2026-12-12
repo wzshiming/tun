@@ -32,7 +32,7 @@ func ttUnixLaunchSwap(t *testing.T, waitErr error) *[][]string {
 
 func TestOpenLaunchesHelperCommandOnTheSocket(t *testing.T) {
 	calls := ttUnixLaunchSwap(t, &elevate.ExitError{Code: 1})
-	Open(t.Context(), ttDefaultConfig())
+	OpenElevated(t.Context(), ttDefaultConfig())
 	if len(*calls) != 1 {
 		t.Fatalf("Launch called %d times, want once", len(*calls))
 	}
@@ -44,14 +44,14 @@ func TestOpenLaunchesHelperCommandOnTheSocket(t *testing.T) {
 
 func TestOpenReturnsErrDeniedWhenThePromptIsDeclined(t *testing.T) {
 	ttUnixLaunchSwap(t, elevate.ErrDenied)
-	if _, err := Open(t.Context(), ttDefaultConfig()); err != ErrDenied {
+	if _, err := OpenElevated(t.Context(), ttDefaultConfig()); err != ErrDenied {
 		t.Errorf("Open = %v, want ErrDenied itself", err)
 	}
 }
 
 func TestOpenReportsHelperExitCodeAndStderr(t *testing.T) {
 	ttUnixLaunchSwap(t, &elevate.ExitError{Code: 7, Stderr: "boom"})
-	_, err := Open(t.Context(), ttDefaultConfig())
+	_, err := OpenElevated(t.Context(), ttDefaultConfig())
 	if _, ok := errors.AsType[*elevate.ExitError](err); !ok || !strings.Contains(err.Error(), "7") || !strings.Contains(err.Error(), "boom") {
 		t.Errorf("Open = %v, want an *elevate.ExitError naming exit code 7 and stderr boom", err)
 	}
@@ -64,14 +64,14 @@ func TestOpenReturnsTheLaunchError(t *testing.T) {
 	ttUnixLaunchSwap(t, nil)
 	launchErr := errors.New("no launcher")
 	hook.Launch = func(context.Context, string, []string) (elevate.Proc, error) { return nil, launchErr }
-	if _, err := Open(t.Context(), ttDefaultConfig()); !errors.Is(err, launchErr) {
+	if _, err := OpenElevated(t.Context(), ttDefaultConfig()); !errors.Is(err, launchErr) {
 		t.Errorf("Open = %v, want the launch error", err)
 	}
 }
 
 func TestOpenFailsWhenTheHelperExitsCleanlyWithoutConnecting(t *testing.T) {
 	ttUnixLaunchSwap(t, nil)
-	dev, err := Open(t.Context(), ttDefaultConfig())
+	dev, err := OpenElevated(t.Context(), ttDefaultConfig())
 	if err == nil {
 		dev.Close()
 	}

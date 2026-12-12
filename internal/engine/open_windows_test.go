@@ -67,7 +67,7 @@ func TestOpenReturnsValidationErrorWithoutElevating(t *testing.T) {
 	calls := ttWinHelperSwap(t, func(context.Context, string, []string) (elevate.Proc, error) { return nil, ErrDenied })
 	cfg := ttDefaultConfig()
 	cfg.MTU = 0
-	if _, err := Open(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "MTU") {
+	if _, err := OpenElevated(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "MTU") {
 		t.Errorf("Open = %v, want the MTU validation error", err)
 	}
 	if len(*calls) != 0 {
@@ -77,7 +77,7 @@ func TestOpenReturnsValidationErrorWithoutElevating(t *testing.T) {
 
 func TestOpenElevatesTestBinaryAndReturnsDenied(t *testing.T) {
 	calls := ttWinHelperSwap(t, func(context.Context, string, []string) (elevate.Proc, error) { return nil, elevate.ErrDenied })
-	if _, err := Open(t.Context(), ttDefaultConfig()); !errors.Is(err, ErrDenied) {
+	if _, err := OpenElevated(t.Context(), ttDefaultConfig()); !errors.Is(err, ErrDenied) {
 		t.Errorf("Open = %v, want ErrDenied", err)
 	}
 	exe, err := os.Executable()
@@ -106,7 +106,7 @@ func TestOpenRelaysThroughHelper(t *testing.T) {
 	}
 	var launched []string
 	ttWinHelperSwap(t, ttRelayLaunch(open, &launched))
-	dev, err := Open(t.Context(), ttDefaultConfig())
+	dev, err := OpenElevated(t.Context(), ttDefaultConfig())
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -133,7 +133,7 @@ func TestOpenRelaysThroughHelper(t *testing.T) {
 
 func TestOpenReportsHelperExitCode(t *testing.T) {
 	ttWinHelperSwap(t, ttRelayExitedLaunch(&elevate.ExitError{Code: 7, Stderr: "boom"}))
-	if _, err := Open(t.Context(), ttDefaultConfig()); err == nil || !strings.Contains(err.Error(), "code 7") {
+	if _, err := OpenElevated(t.Context(), ttDefaultConfig()); err == nil || !strings.Contains(err.Error(), "code 7") {
 		t.Errorf("Open = %v, want an error naming exit code 7", err)
 	}
 }
@@ -147,7 +147,7 @@ func TestOpenReturnsCtxErrWhileWaiting(t *testing.T) {
 	})
 	ctx, cancel := context.WithCancel(t.Context())
 	time.AfterFunc(50*time.Millisecond, cancel)
-	if _, err := Open(ctx, ttDefaultConfig()); !errors.Is(err, context.Canceled) {
+	if _, err := OpenElevated(ctx, ttDefaultConfig()); !errors.Is(err, context.Canceled) {
 		t.Errorf("Open = %v, want context.Canceled", err)
 	}
 }

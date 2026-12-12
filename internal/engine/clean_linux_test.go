@@ -29,7 +29,7 @@ func TestCleanRemovesTheRulesAKilledTUNLeft(t *testing.T) {
 			t.Errorf("configure = %v", err)
 			return
 		}
-		if err := Clean(t.Context(), cfg); err != nil {
+		if err := CleanElevated(t.Context(), cfg); err != nil {
 			t.Errorf("Clean beside the TUN still up = %v", err)
 		}
 		ttCheckRules(t, "cleaned beside the TUN still up", cfg, true, true)
@@ -39,11 +39,11 @@ func TestCleanRemovesTheRulesAKilledTUNLeft(t *testing.T) {
 			return
 		}
 		ttCheckRules(t, "the TUN gone with its process", cfg, true, true)
-		if err := Clean(t.Context(), cfg); err != nil {
+		if err := CleanElevated(t.Context(), cfg); err != nil {
 			t.Errorf("Clean = %v", err)
 		}
 		ttCheckRules(t, "cleaned", cfg, false, false)
-		if err := Clean(t.Context(), cfg); err != nil {
+		if err := CleanElevated(t.Context(), cfg); err != nil {
 			t.Errorf("Clean again = %v, want nil: nothing left is no failure", err)
 		}
 	})
@@ -56,7 +56,7 @@ func TestCleanRemovesTheRulesAKilledTUNLeft(t *testing.T) {
 // nor, on a kernel without IPv6, any rule of that family to ask for.
 func TestCleanOfNothingLeftIsNoFailure(t *testing.T) {
 	err := netlink.InNewNetns(func() {
-		if err := Clean(t.Context(), ttDefaultConfig()); err != nil {
+		if err := CleanElevated(t.Context(), ttDefaultConfig()); err != nil {
 			t.Errorf("Clean of a configuration never applied = %v, want nil", err)
 		}
 	})
@@ -67,7 +67,7 @@ func TestCleanOfNothingLeftIsNoFailure(t *testing.T) {
 
 func TestCleanLaunchesHelperCommandWithCleanAfterTheSocket(t *testing.T) {
 	calls := ttUnixLaunchSwap(t, &elevate.ExitError{Code: 1})
-	if err := Clean(t.Context(), ttDefaultConfig()); err == nil {
+	if err := CleanElevated(t.Context(), ttDefaultConfig()); err == nil {
 		t.Error("Clean = nil though its helper exited 1 without connecting, want an error")
 	}
 	if len(*calls) != 1 {
@@ -81,7 +81,7 @@ func TestCleanLaunchesHelperCommandWithCleanAfterTheSocket(t *testing.T) {
 
 func TestCleanReturnsErrDeniedWhenThePromptIsDeclined(t *testing.T) {
 	ttUnixLaunchSwap(t, elevate.ErrDenied)
-	if err := Clean(t.Context(), ttDefaultConfig()); err != ErrDenied {
+	if err := CleanElevated(t.Context(), ttDefaultConfig()); err != ErrDenied {
 		t.Errorf("Clean = %v, want ErrDenied itself", err)
 	}
 }
@@ -123,7 +123,7 @@ func TestCleanAsksTheHelperToUnconfigureTheConfigOfNoInterface(t *testing.T) {
 		return nil
 	})
 	want := ttDefaultConfig()
-	if err := Clean(t.Context(), want); err != nil {
+	if err := CleanElevated(t.Context(), want); err != nil {
 		t.Fatalf("Clean through a helper that unconfigured = %v", err)
 	}
 	if len(calls) != 1 || calls[0].index != 0 || !ttSameConfig(calls[0].cfg, want) {
@@ -140,7 +140,7 @@ func ttSameConfig(a, b Config) bool {
 
 func TestCleanReturnsWhatTheHelperFailedWith(t *testing.T) {
 	ttCleanHelper(t, func(Config, int) error { return errors.New("delete rule: boom") })
-	if err := Clean(t.Context(), ttDefaultConfig()); err == nil || !strings.Contains(err.Error(), "delete rule: boom") {
+	if err := CleanElevated(t.Context(), ttDefaultConfig()); err == nil || !strings.Contains(err.Error(), "delete rule: boom") {
 		t.Errorf("Clean = %v, want the error its helper failed to unconfigure with", err)
 	}
 }

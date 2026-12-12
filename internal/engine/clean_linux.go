@@ -10,10 +10,21 @@ import (
 	"github.com/wzshiming/tun/internal/hook"
 )
 
-// Clean removes what a TUN of cfg left behind when its process, and its helper, were killed before they could undo it:
+// Clean is CleanElevated in this process, which needs administrator privileges: it returns ErrNotElevated without them.
+func Clean(ctx context.Context, cfg Config) error {
+	if err := Validate(cfg); err != nil {
+		return err
+	}
+	if !hook.IsElevated() {
+		return ErrNotElevated
+	}
+	return unconfigure(cfg, 0)
+}
+
+// CleanElevated removes what a TUN of cfg left behind when its process, and its helper, were killed before they could undo it:
 // the policy rules of cfg that no TUN uses any more. The TUN itself and its routes went with the process.
 // It leaves alone what a TUN still up uses, so it is safe to run beside one, and it prompts for administrator privileges unless the process is root.
-func Clean(ctx context.Context, cfg Config) error {
+func CleanElevated(ctx context.Context, cfg Config) error {
 	if err := Validate(cfg); err != nil {
 		return err
 	}

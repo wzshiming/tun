@@ -14,7 +14,7 @@ import (
 	"github.com/wzshiming/netflow/prefixes"
 )
 
-// HelperCommand is tun.HelperCommand, see there.
+// HelperCommand is elevated.HelperCommand, see there.
 const HelperCommand = "tun-helper"
 
 // Config is tun.Config, which converts to it, see there.
@@ -36,6 +36,9 @@ type Device struct {
 
 // ErrDenied reports that the user declined the administrator prompt.
 var ErrDenied = elevate.ErrDenied
+
+// ErrNotElevated is the error of Open and Clean in a process without administrator privileges, which they need and do not prompt for; OpenElevated and CleanElevated prompt.
+var ErrNotElevated = errors.New("tun: configuring the TUN needs administrator privileges; run as root/administrator, or use package github.com/wzshiming/tun/elevated, which prompts for them")
 
 // ErrUnsupported reports a platform without TUN support.
 var ErrUnsupported = errors.ErrUnsupported

@@ -64,7 +64,7 @@ func helperChild(t *testing.T) {
 	}
 
 	cfg := Config{Addresses: ttPrefixes("198.18.0.1/30"), MTU: 1500, Bypass: ttPrefixes("10.0.0.0/8")}
-	dev, err := Open(t.Context(), cfg)
+	dev, err := OpenElevated(t.Context(), cfg)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

@@ -1,6 +1,7 @@
 // Package tun captures a machine's IP traffic into a TUN device, configured with the routes that take it there, and hands every TCP connection, UDP flow and ICMP echo session to a netflow.Handler as the flows of package github.com/wzshiming/netflow.
 //
-// Open opens and configures the device, obtaining it from a privileged helper when the process is not root, and Serve serves its flows.
+// Open opens and configures the device, which needs administrator privileges, and Serve serves its flows.
+// Package github.com/wzshiming/tun/elevated opens it from a process without them, prompting for them.
 // A netflow.ServeMux dispatches the flows by network and destination to the handlers of its packages handler/tcp, handler/udp, handler/dns and handler/icmp, or to handlers of the caller.
 // The connections a handler opens have to stay off the TUN: package bypass opens them.
 package tun
@@ -20,11 +21,9 @@ import (
 	"github.com/wzshiming/tun/internal/stack"
 )
 
-// HelperCommand is the subcommand Open runs the privileged helper as; the program must dispatch os.Args[1] == HelperCommand to Helper(os.Args[2:]).
-const HelperCommand = engine.HelperCommand
-
-// ErrDenied reports that the user declined the administrator prompt.
-var ErrDenied = engine.ErrDenied
+// ErrNotElevated is the error of Open and Clean in a process without administrator privileges, which they need and do not prompt for:
+// the Open and Clean of package github.com/wzshiming/tun/elevated do.
+var ErrNotElevated = engine.ErrNotElevated
 
 // ErrUnsupported reports a platform without TUN support.
 var ErrUnsupported = engine.ErrUnsupported
@@ -79,7 +78,7 @@ type Device struct {
 }
 
 // Open opens the TUN that cfg describes and routes the destinations of CaptureRoutes into it.
-// A process that is not root, or not elevated on Windows, has the TUN opened by its own executable run as HelperCommand with administrator privileges, which the user is prompted for.
+// It needs administrator privileges, root or an elevated process on Windows, and returns ErrNotElevated without them.
 // Closing the Device, or Serve, removes the TUN and its routes.
 func Open(ctx context.Context, cfg Config) (*Device, error) {
 	d, err := engine.Open(ctx, engine.Config(cfg))
@@ -89,7 +88,7 @@ func Open(ctx context.Context, cfg Config) (*Device, error) {
 	return &Device{Device: d.Device, Interface: d.Interface, Warnings: d.Warnings}, nil
 }
 
-// Clean removes what a TUN of cfg left behind when its process was killed before it could undo it: on Linux the policy rules of cfg that no TUN uses any more, which it prompts for administrator privileges to remove unless the process is root;
+// Clean removes what a TUN of cfg left behind when its process was killed before it could undo it: on Linux the policy rules of cfg that no TUN uses any more, which needs administrator privileges, and returns ErrNotElevated without them;
 // elsewhere nothing, so Clean only checks cfg.
 //
 // Most of what Open configures lives as long as the TUN's descriptor: the system removes the interface with its addresses and routes once the last process holding it, the helper or this one, exits, however it exits.
@@ -97,11 +96,6 @@ func Open(ctx context.Context, cfg Config) (*Device, error) {
 // Clean is therefore tidying, not recovery; a crashed run leaves the traffic of the machine flowing as it did before Open.
 func Clean(ctx context.Context, cfg Config) error {
 	return engine.Clean(ctx, engine.Config(cfg))
-}
-
-// Helper runs the HelperCommand subcommand that Open and Clean launch with administrator privileges, and returns its exit code.
-func Helper(args []string) int {
-	return engine.Helper(args)
 }
 
 // Options tunes Serve.

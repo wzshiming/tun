@@ -28,6 +28,7 @@ import (
 	"github.com/wzshiming/netflow/handler/tcp"
 	"github.com/wzshiming/netflow/handler/udp"
 	"github.com/wzshiming/tun"
+	"github.com/wzshiming/tun/elevated"
 	"github.com/wzshiming/tun/internal/stack"
 	"github.com/wzshiming/tun/internal/unrouted"
 )
@@ -96,7 +97,7 @@ func ttWaitFor(t *testing.T, timeout time.Duration, cond func() bool, msg string
 // ttOpen opens cfg's TUN and fails t on an error; the TUN closes when t ends or after 3 minutes.
 func ttOpen(t *testing.T, ctx context.Context, cfg tun.Config) *tun.Device {
 	t.Helper()
-	dev, err := tun.Open(ctx, cfg)
+	dev, err := elevated.Open(ctx, cfg)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

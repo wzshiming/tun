@@ -25,8 +25,19 @@ import (
 
 var createTUN = func(name string, mtu int) (wgtun.Device, error) { return wgtun.CreateTUN(name, mtu) }
 
-// Open prompts for administrator privileges unless the process is root.
+// Open opens the TUN in this process, which needs administrator privileges: it returns ErrNotElevated without them.
 func Open(ctx context.Context, cfg Config) (*Device, error) {
+	if err := Validate(cfg); err != nil {
+		return nil, err
+	}
+	if !hook.IsElevated() {
+		return nil, ErrNotElevated
+	}
+	return openLocal(ctx, cfg)
+}
+
+// OpenElevated is Open that prompts for administrator privileges unless the process is root.
+func OpenElevated(ctx context.Context, cfg Config) (*Device, error) {
 	if err := Validate(cfg); err != nil {
 		return nil, err
 	}
