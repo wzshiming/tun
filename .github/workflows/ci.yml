@@ -65,6 +65,21 @@ jobs:
           done
           exit $status
 
+  # The seeds of every fuzz target run with the tests; this explores past them for a while.
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Fuzz
+        run: |
+          go test ./internal/engine -run '^$' -fuzz '^FuzzHelperRequest$' -fuzztime 60s
+          go test ./internal/relay -run '^$' -fuzz '^FuzzRelayRead$' -fuzztime 60s
+          go test ./internal/stack -run '^$' -fuzz '^FuzzInjectPacket$' -fuzztime 60s
+
   e2e:
     strategy:
       fail-fast: false
