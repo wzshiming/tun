@@ -145,12 +145,12 @@ func TestParseRuleReadsEveryPolicyRule(t *testing.T) {
 	cfg := ttDefaultConfig()
 	want := []netlink.Rule{
 		{Priority: 32761, Table: unix.RT_TABLE_MAIN, SuppressPrefixlen: 0},
-		{Priority: 32762, Src: netip.MustParsePrefix("0.0.0.0/32"), Table: captureTable, SuppressPrefixlen: -1},
-		{Priority: 32762, Src: netip.MustParsePrefix("198.18.0.1/32"), Table: captureTable, SuppressPrefixlen: -1},
-		{Priority: 32762, IIF: "lo", Invert: true, Table: captureTable, SuppressPrefixlen: -1},
+		{Priority: 32762, Src: netip.MustParsePrefix("0.0.0.0/32"), Table: defaultTable, SuppressPrefixlen: -1},
+		{Priority: 32762, Src: netip.MustParsePrefix("198.18.0.1/32"), Table: defaultTable, SuppressPrefixlen: -1},
+		{Priority: 32762, IIF: "lo", Invert: true, Table: defaultTable, SuppressPrefixlen: -1},
 		{IPv6: true, Priority: 32761, Table: unix.RT_TABLE_MAIN, SuppressPrefixlen: 0},
-		{IPv6: true, Priority: 32762, Src: netip.MustParsePrefix("fd00:6a77:7761::1/128"), Table: captureTable, SuppressPrefixlen: -1},
-		{IPv6: true, Priority: 32762, IIF: "lo", Invert: true, Table: captureTable, SuppressPrefixlen: -1},
+		{IPv6: true, Priority: 32762, Src: netip.MustParsePrefix("fd00:6a77:7761::1/128"), Table: defaultTable, SuppressPrefixlen: -1},
+		{IPv6: true, Priority: 32762, IIF: "lo", Invert: true, Table: defaultTable, SuppressPrefixlen: -1},
 	}
 	rules := policyRules(cfg)
 	if len(rules) != len(want) {
@@ -179,7 +179,7 @@ func TestParseRuleReadsEveryPolicyRule(t *testing.T) {
 }
 
 // TestUnconfigureKeepsRulesAnotherTUNUses configures veths tt0 and ta0, standing in for two TUNs, in a new network namespace,
-// and unconfigures one at a time: the shared rules stay while the other's routes are in captureTable, and go with the last.
+// and unconfigures one at a time: the shared rules stay while the other's routes are in the capture table, and go with the last.
 func TestUnconfigureKeepsRulesAnotherTUNUses(t *testing.T) {
 	cfgA := Config{Addresses: ttPrefixes("198.18.0.1/30"), MTU: 1500, Bypass: ttPrefixes("0.0.0.0/1")}
 	cfgB := Config{Addresses: ttPrefixes("198.18.0.5/30"), MTU: 1500, Bypass: ttPrefixes("128.0.0.0/1")}
@@ -261,5 +261,35 @@ func ttRulePresent(t *testing.T, r netlink.Rule) bool {
 	default:
 		t.Errorf("AddRule(%+v): %v", r, err)
 		return false
+	}
+}
+
+func TestPolicyRulesTakeTheTableAndRulePriorityOfTheConfig(t *testing.T) {
+	cfg := ttDefaultConfig()
+	cfg.Addresses = ttPrefixes("198.18.0.1/30")
+	cfg.Table, cfg.RulePriority = 100, 1000
+	want := []netlink.Rule{
+		{Priority: 1000, Table: unix.RT_TABLE_MAIN, SuppressPrefixlen: 0},
+		{Priority: 1001, Src: netip.MustParsePrefix("0.0.0.0/32"), Table: 100, SuppressPrefixlen: -1},
+		{Priority: 1001, Src: netip.MustParsePrefix("198.18.0.1/32"), Table: 100, SuppressPrefixlen: -1},
+		{Priority: 1001, IIF: "lo", Invert: true, Table: 100, SuppressPrefixlen: -1},
+	}
+	rules := policyRules(cfg)
+	if len(rules) != len(want) {
+		t.Fatalf("policyRules = %d rules, want %d", len(rules), len(want))
+	}
+	for i, rule := range rules {
+		if r, err := parseRule(rule.argv); err != nil || r != want[i] {
+			t.Errorf("parseRule(%q) = %+v, %v; want %+v", rule.argv, r, err, want[i])
+		}
+	}
+	ss, err := steps(tools{}, ttIfName, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range ss {
+		if s.argv[0] == "route" && s.argv[len(s.argv)-1] != "100" {
+			t.Errorf("step %q, want the route in table 100", s.argv)
+		}
 	}
 }

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -17,19 +18,27 @@ import (
 // The capture routes go to a table of their own, which rules send this host's own traffic and the traffic it forwards to; replies to the sockets bound to another interface, as bypass binds them, are never looked up there.
 // A reverse path check of such a reply therefore finds the route back out of the interface it came in on, which keeps strict reverse path filtering (rp_filter=1) passing them.
 const (
-	// captureTable holds the capture routes of every TUN Open configures.
-	captureTable = 0x74756e
-	// suppressPriority is the rule that lets main's routes narrower than a default decide first, as they do for any destination they cover.
-	suppressPriority = 32761
-	// capturePriority is the rules that send to captureTable what main's default would otherwise route.
-	capturePriority = 32762
+	// defaultTable holds the capture routes of every TUN Open configures without a Table.
+	defaultTable = 0x74756e
+	// defaultRulePriority is the priority of the rule that lets main's routes narrower than a default decide first, as they do for any destination they cover, without a RulePriority;
+	// the rules that send to the capture table what main's default would otherwise route take the one after it.
+	defaultRulePriority = 32761
 )
+
+// captureTable returns the table that holds the capture routes of cfg.
+func (cfg Config) captureTable() int { return cmp.Or(cfg.Table, defaultTable) }
+
+// suppressPriority returns the priority of the rule of cfg that lets main's narrower routes decide first.
+func (cfg Config) suppressPriority() int { return cmp.Or(cfg.RulePriority, defaultRulePriority) }
+
+// capturePriority returns the priority of the rules of cfg that send traffic to its capture table.
+func (cfg Config) capturePriority() int { return cfg.suppressPriority() + 1 }
 
 // defaultTools is empty: linux configures the TUN over netlink, with no command.
 func defaultTools() tools { return tools{} }
 
 // steps reads as ip(8) commands without the ip, which defaultRun carries out over netlink.
-// The routes go into captureTable before the rules that send traffic there, so the table is whole when they apply.
+// The routes go into the capture table before the rules that send traffic there, so the table is whole when they apply.
 func steps(_ tools, name string, cfg Config) ([]step, error) {
 	a4, a6 := addresses(cfg)
 	var ss []step
@@ -41,7 +50,7 @@ func steps(_ tools, name string, cfg Config) ([]step, error) {
 		add(true, "addr", "add", a6.String(), "dev", name)
 	}
 	add(false, "link", "set", "dev", name, "up")
-	table := strconv.Itoa(captureTable)
+	table := strconv.Itoa(cfg.captureTable())
 	for _, p := range installRoutes(cfg) {
 		add(!p.Addr().Is4(), "route", "add", p.String(), "dev", name, "table", table)
 	}
@@ -59,13 +68,13 @@ type policyRule struct {
 	argv   []string
 }
 
-// policyRules returns, for each family with an address, the rules that send what the TUN captures to captureTable:
+// policyRules returns, for each family with an address, the rules that send what the TUN captures to its capture table:
 // lookups no route of main's narrower than a default decides go there if they are a socket's without a source address yet,
 // one's whose source is the TUN's address, or of a packet this host forwards; any other, that of a socket bound to another interface's address included, stays with main.
 // An IPv6 rule from an address also takes a lookup without a source when the route found would give the socket that address, so it stands for the IPv4 rule from 0.0.0.0/32 too.
 func policyRules(cfg Config) []policyRule {
 	a4, a6 := addresses(cfg)
-	table, suppress, capture := strconv.Itoa(captureTable), strconv.Itoa(suppressPriority), strconv.Itoa(capturePriority)
+	table, suppress, capture := strconv.Itoa(cfg.captureTable()), strconv.Itoa(cfg.suppressPriority()), strconv.Itoa(cfg.capturePriority())
 	var rules []policyRule
 	for _, a := range []netip.Prefix{a4, a6} {
 		if !a.IsValid() {
@@ -182,7 +191,7 @@ func defaultRun(_ context.Context, argv []string) error {
 func follow(tools, string, Config, runFunc) (stop func()) { return func() {} }
 
 // unconfigure removes the rules of cfg, the configuration of the TUN of that interface index, that no other TUN uses:
-// the one from its address unless another interface holds that address, and the shared ones of a family once captureTable holds no other interface's route of it.
+// the one from its address unless another interface holds that address, and the shared ones of a family once its capture table holds no other interface's route of it.
 // The TUN itself may still be there, about to go, and a rule that is not there is no failure.
 func unconfigure(cfg Config, index int) error {
 	held := map[netip.Addr]bool{}
@@ -207,7 +216,7 @@ func unconfigure(cfg Config, index int) error {
 		if _, ok := inUse[v6]; ok {
 			continue
 		}
-		used, err := netlink.TableHasRoutes(v6, captureTable, index)
+		used, err := netlink.TableHasRoutes(v6, cfg.captureTable(), index)
 		if err != nil {
 			// Unsure, the shared rules stay: inert once the table is empty, and needed while it is not.
 			used = true

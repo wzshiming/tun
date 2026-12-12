@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -156,6 +157,18 @@ func TestMainAcceptsTheQueueFlags(t *testing.T) {
 	for _, arg := range []string{"-session-queue-len=x", "-max-tcp-handshakes=x", "-link-queue-len=x"} {
 		if code, _ := testRunMain(t, arg); code == testStopExitCode {
 			t.Errorf("main %s parsed up to %s, want the value rejected", arg, testStopFlag)
+		}
+	}
+}
+
+func TestMainHasTheTableAndRulePriorityFlagsOnLinuxAlone(t *testing.T) {
+	for _, arg := range []string{"-table=100", "-rule-priority=1000"} {
+		code, stderr := testRunMain(t, arg)
+		if runtime.GOOS == "linux" && code != testStopExitCode {
+			t.Errorf("main %s exited %d with stderr %q, want the flag accepted", arg, code, stderr)
+		}
+		if runtime.GOOS != "linux" && code == testStopExitCode {
+			t.Errorf("main %s parsed up to %s on %s, want no such flag", arg, testStopFlag, runtime.GOOS)
 		}
 	}
 }
