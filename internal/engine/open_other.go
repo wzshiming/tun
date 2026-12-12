@@ -5,7 +5,6 @@ package engine
 import (
 	"context"
 	"fmt"
-	"net"
 	"os"
 	"runtime"
 
@@ -26,8 +25,7 @@ func OpenElevated(ctx context.Context, cfg Config, _ privileged.Start) (*Device,
 const HelperUsage = "usage: tun-helper <where to connect>"
 
 // Helper reports that tun-helper is unsupported here and returns 2.
-func Helper(conn net.Conn, args []string) int {
-	conn.Close()
+func Helper(args []string, dial privileged.Dial) int {
 	fmt.Fprintf(os.Stderr, "tun-helper: unsupported on %s\n", runtime.GOOS)
 	return 2
 }

@@ -1,7 +1,7 @@
 github.com/google/btree v1.1.2 h1:xf4v41cLI2Z6FxbKm+8Bu+m8ifhj15JuZ9sa0jZCMUU=
 github.com/google/btree v1.1.2/go.mod h1:qOPhT0dTNdNzV6Z/lhRX0YXUafgPLFUh+gZMl761Gm4=
-github.com/wzshiming/elevate v0.0.0-20261212131847-a9e397eb6d79 h1:wz8FWqNNHNSkOm8YmvF0a/7naWNE+8HlbFyGtNCgWNw=
-github.com/wzshiming/elevate v0.0.0-20261212131847-a9e397eb6d79/go.mod h1:iSn1wBBj9fcPbshQaEAOUiSpBvWKz3pxfwLTVX7VuA0=
+github.com/wzshiming/elevate v0.0.0-20261212132807-6f1572b7a545 h1:vy+m7ci3blNBarscr15HotgdRUQh1DfhWXeDJOgjmnw=
+github.com/wzshiming/elevate v0.0.0-20261212132807-6f1572b7a545/go.mod h1:iSn1wBBj9fcPbshQaEAOUiSpBvWKz3pxfwLTVX7VuA0=
 github.com/wzshiming/netflow v0.0.0-20261211211607-889ac0df2783 h1:jOAEQkk/7z1khGrfywhgplT+4BfSQkVvvBqxPqAsl7w=
 github.com/wzshiming/netflow v0.0.0-20261211211607-889ac0df2783/go.mod h1:HqsxtlRI11YMirDLDBSQIRjV0RZ9CSr6jtTIP1vTwQQ=
 github.com/wzshiming/wintun v0.0.0-20261106175824-f7950ee936b8 h1:BrzLikummkbS6StgDYAJRlIe2z7sbbBpkYgi54elh8M=

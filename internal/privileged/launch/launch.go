@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 
 	"github.com/wzshiming/elevate"
+	"github.com/wzshiming/elevate/connect"
 	"github.com/wzshiming/elevate/helper"
 
 	"github.com/wzshiming/tun/internal/privileged"
@@ -45,4 +47,13 @@ func describe(ctx context.Context, err error) error {
 		return fmt.Errorf("tun: tun helper exited before connecting back: %w", err)
 	}
 	return fmt.Errorf("tun: tun helper: %w", err)
+}
+
+// Dial is the privileged.Dial of a helper that Start launched, with connect.Dial.
+func Dial(args []string) (net.Conn, []string, error) {
+	conn, rest, err := connect.Dial(context.Background(), args)
+	if errors.Is(err, connect.ErrUsage) {
+		return nil, nil, privileged.ErrUsage
+	}
+	return conn, rest, err
 }

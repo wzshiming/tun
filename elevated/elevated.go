@@ -11,12 +11,8 @@ package elevated
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"os"
 
 	"github.com/wzshiming/elevate"
-	"github.com/wzshiming/elevate/connect"
 	"github.com/wzshiming/elevate/helper"
 
 	"github.com/wzshiming/tun"
@@ -54,14 +50,5 @@ func Clean(ctx context.Context, cfg tun.Config) error {
 
 // Helper runs the helper that Open and Clean launch as Command, with args, its arguments past Command, and returns its exit code.
 func Helper(args []string) int {
-	conn, rest, err := connect.Dial(context.Background(), args)
-	if errors.Is(err, connect.ErrUsage) {
-		fmt.Fprintln(os.Stderr, engine.HelperUsage)
-		return 2
-	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "tun-helper:", err)
-		return 1
-	}
-	return engine.Helper(conn, rest)
+	return engine.Helper(args, launch.Dial)
 }

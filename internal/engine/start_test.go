@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/wzshiming/elevate"
-	"github.com/wzshiming/elevate/connect"
 	"github.com/wzshiming/elevate/helper"
 
 	"github.com/wzshiming/tun/internal/privileged"
@@ -24,14 +23,10 @@ func ttStartExe(exe string) privileged.Start {
 	}
 }
 
-// ttStart is ttStartExe of a fixed executable.
-var ttStart = ttStartExe("/x/app")
+// ttStart is ttStartExe of this test binary.
+var ttStart = ttStartExe("")
 
 // ttHelper runs Helper as package tun/elevated does, on its arguments past HelperCommand.
 func ttHelper(args []string) int {
-	conn, rest, err := connect.Dial(context.Background(), args)
-	if err != nil {
-		return 2
-	}
-	return Helper(conn, rest)
+	return Helper(args, launch.Dial)
 }

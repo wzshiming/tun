@@ -3,6 +3,7 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/wzshiming/tun/internal/frame"
 	"github.com/wzshiming/tun/internal/hook"
+	"github.com/wzshiming/tun/internal/privileged"
 )
 
 // helperClean is the argument after the socket that has the helper do what Clean does rather than open a TUN.
@@ -19,16 +21,26 @@ const helperClean = "clean"
 // HelperUsage is how the helper is run, where to connect being the Args of a connect.Listener of github.com/wzshiming/elevate/connect.
 const HelperUsage = "usage: tun-helper <where to connect> [" + helperClean + "]"
 
-// Helper runs the helper that OpenElevated and CleanElevated launch as root, connected back over c, with args, its arguments past where to connect, and returns its exit code.
-func Helper(c net.Conn, args []string) int {
+// Helper runs the helper that OpenElevated and CleanElevated launch as root, with args, its arguments past HelperCommand, which it connects back with dial, and returns its exit code.
+// Unless it runs as root it fails before connecting.
+func Helper(args []string, dial privileged.Dial) int {
+	if !hook.IsElevated() {
+		fmt.Fprintln(os.Stderr, "tun-helper: must run as root")
+		return 2
+	}
+	c, args, err := dial(args)
+	if errors.Is(err, privileged.ErrUsage) {
+		fmt.Fprintln(os.Stderr, HelperUsage)
+		return 2
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "tun-helper:", err)
+		return 1
+	}
 	defer c.Close()
 	clean := len(args) == 1 && args[0] == helperClean
 	if len(args) != 0 && !clean {
 		fmt.Fprintln(os.Stderr, HelperUsage)
-		return 2
-	}
-	if !hook.IsElevated() {
-		fmt.Fprintln(os.Stderr, "tun-helper: must run as root")
 		return 2
 	}
 	conn, ok := c.(*net.UnixConn)

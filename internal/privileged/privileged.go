@@ -4,6 +4,7 @@ package privileged
 
 import (
 	"context"
+	"errors"
 	"net"
 	"time"
 )
@@ -23,3 +24,10 @@ type Helper interface {
 // Start launches the helper with args after where to connect, prompting for the privileges, and waits for it to connect back.
 // Its errors say what failed already, as errors of package tun do, but for the error of a declined prompt and ctx.Err(), which it returns as they are.
 type Start func(ctx context.Context, args []string) (Helper, error)
+
+// Dial connects the helper back to the process that launched it, at where args begin with, and returns the rest of args, the helper's own;
+// it fails with ErrUsage when args do not begin with where to connect.
+type Dial func(args []string) (conn net.Conn, rest []string, err error)
+
+// ErrUsage reports arguments of the helper that do not begin with where to connect.
+var ErrUsage = errors.New("the arguments do not begin with where to connect")
