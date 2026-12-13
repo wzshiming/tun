@@ -212,6 +212,7 @@ func TestConfigureFailsOnIPv6FailureWithoutIPv4(t *testing.T) {
 	ttGuardSystem(t)
 	cfg := ttDefaultConfig()
 	cfg.Addresses = ttPrefixes("fd00:6a77:7761::1/64")
+	cfg.Routes = ttRoutes(cfg.Addresses)
 	want := ttWantSteps(t, cfg)
 	rec := &ttRecorder{fail: want[0].argv}
 	_, err := configure(t.Context(), ttTools, ttIfName, cfg, rec.run)
@@ -219,4 +220,19 @@ func TestConfigureFailsOnIPv6FailureWithoutIPv4(t *testing.T) {
 		t.Errorf("configure = %v, want the IPv6 step's error %q with no IPv4 address configured", err, errFileExists)
 	}
 	ttCheckArgvs(t, rec.recorded(), ttArgvs(want[:1]))
+}
+
+// A TUN without addresses is only set up: no address, route or rule, and no step that follows the default route.
+func TestStepsOfATUNWithoutAddressesOnlySetItUp(t *testing.T) {
+	cfg := Config{MTU: 1500}
+	if err := Validate(cfg); err != nil {
+		t.Fatalf("Validate of a TUN without addresses = %v", err)
+	}
+	ss, err := steps(ttTools, ttIfName, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ss) != 1 || ss[0].after != nil || !slices.Contains(ss[0].argv, "up") {
+		t.Errorf("steps = %+v, want the one that sets the interface up, with nothing after it", ss)
+	}
 }

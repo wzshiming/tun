@@ -15,9 +15,9 @@ import (
 
 	"github.com/wzshiming/elevate"
 	"golang.org/x/sys/windows"
+	wgtun "golang.zx2c4.com/wireguard/tun"
 	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
 
-	"github.com/wzshiming/tun"
 	"github.com/wzshiming/tun/bypass"
 	"github.com/wzshiming/tun/internal/hook"
 	"github.com/wzshiming/tun/internal/privileged/launch"
@@ -73,7 +73,11 @@ func TestE2EWindowsLocal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InterfaceByName(%s): %v", dev.Interface, err)
 	}
-	luider, ok := dev.Device.(interface{ LUID() uint64 })
+	inner := dev.Device
+	if u, ok := inner.(interface{ Unwrap() wgtun.Device }); ok {
+		inner = u.Unwrap()
+	}
+	luider, ok := inner.(interface{ LUID() uint64 })
 	if !ok {
 		t.Fatalf("device is %T, want one with a LUID method", dev.Device)
 	}
@@ -92,7 +96,7 @@ func TestE2EWindowsLocal(t *testing.T) {
 		t.Errorf("best interface for 10.0.0.1 = %s's %d, want it left off the TUN", dev.Interface, got)
 	}
 
-	rec := &ttDialRecorder{base: bypass.NewDialer(tun.CaptureRoutes(cfg))}
+	rec := &ttDialRecorder{base: bypass.NewDialer(dev.Routes)}
 	rec.logDialErrorsOnFailure(t)
 	errCh := ttServeDev(ctx, dev, cfg, rec)
 	if err := ttGet(t, "https://1.1.1.1/", 20*time.Second); err != nil {
@@ -188,7 +192,7 @@ func ttWinHelperRun(t *testing.T, exited <-chan struct{}) {
 
 	serveCtx, stop := context.WithCancel(ctx)
 	defer stop()
-	rec := &ttDialRecorder{base: bypass.NewDialer(tun.CaptureRoutes(cfg))}
+	rec := &ttDialRecorder{base: bypass.NewDialer(dev.Routes)}
 	rec.logDialErrorsOnFailure(t)
 	errCh := ttServeDev(serveCtx, dev, cfg, rec)
 	if err := ttGet(t, "https://1.1.1.1/", 20*time.Second); err != nil {

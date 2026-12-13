@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/wzshiming/netflow/netset"
 	"github.com/wzshiming/netflow/relay"
 	"github.com/wzshiming/tun"
 	"github.com/wzshiming/tun/bypass"
@@ -61,21 +62,21 @@ func main() {
 	cfg := &s.tun
 	var addrs addrList
 	defaultAddrs := addrList(cfg.Addresses)
-	bypassed := newPrefixList(cfg.Bypass)
-	included := newPrefixList(cfg.Include)
+	routes, excluded := newRouteFlags()
 	flag.Var(&addrs, "addr", fmt.Sprintf("TUN address in CIDR form, repeatable (default %s)", (&defaultAddrs).String()))
 	flag.IntVar(&cfg.MTU, "mtu", cfg.MTU, "TUN MTU")
-	flag.Var(bypassed, "bypass", "destination CIDRs or IPs left to the existing routes, comma-separated and repeatable; any given replace the defaults, which \"default\" names, and an empty value given alone leaves none")
-	flag.Var(included, "include", "destination CIDRs or IPs within -bypass captured all the same, comma-separated and repeatable; any given replace the defaults, which \"default\" names, and an empty value given alone leaves none")
+	flag.Var(routes, "route", "destination CIDRs or IPs routed into the TUN, comma-separated and repeatable; any given replace the default, which \"default\" names, and an empty value given alone leaves none")
+	flag.Var(excluded, "exclude", "destination CIDRs or IPs within -route left to the existing routes, comma-separated and repeatable; any given replace the defaults, which \"default\" names, and an empty value given alone leaves none")
 	flag.StringVar(&cfg.Name, "name", cfg.Name, "interface name (ignored on macOS)")
 	// The flags of what only one system configures are that system's alone.
 	if runtime.GOOS == "linux" {
-		flag.IntVar(&cfg.Table, "table", cfg.Table, "routing table of the capture routes, given -clean too (0 means 7632238)")
-		flag.IntVar(&cfg.RulePriority, "rule-priority", cfg.RulePriority, "priority of the first policy rule, the others taking the next one, given -clean too (0 means 32761)")
+		flag.IntVar(&cfg.Linux.Table, "table", cfg.Linux.Table, "routing table of the capture routes, given -clean too (0 means 7632238)")
+		flag.IntVar(&cfg.Linux.RulePriority, "rule-priority", cfg.Linux.RulePriority, "priority of the first policy rule, the others taking the next one, given -clean too (0 means 32761)")
+		flag.BoolVar(&cfg.Linux.StrictRoutes, "strict-routes", false, "capture the destinations of -route even where a narrower route of the main table, a LAN's or a VPN's, would take them, given -clean too")
 	}
 	if runtime.GOOS == "windows" {
-		flag.IntVar(&cfg.RingCapacity, "ring-capacity", cfg.RingCapacity, "bytes of each Wintun ring, a power of two from 131072 to 67108864 (0 means 8 MiB)")
-		flag.StringVar(&cfg.GUID, "guid", cfg.GUID, "GUID of the Wintun adapter (default derived from -name)")
+		flag.IntVar(&cfg.Windows.RingCapacity, "ring-capacity", cfg.Windows.RingCapacity, "bytes of each Wintun ring, a power of two from 131072 to 67108864 (0 means 8 MiB)")
+		flag.StringVar(&cfg.Windows.GUID, "guid", cfg.Windows.GUID, "GUID of the Wintun adapter (default derived from -name)")
 	}
 	s.relay.ICMP = true
 	relayFlags(flag.CommandLine, &s.relay)
@@ -97,8 +98,7 @@ func main() {
 	if len(addrs) != 0 {
 		cfg.Addresses = addrs
 	}
-	cfg.Bypass = bypassed.get()
-	cfg.Include = included.get()
+	cfg.Routes = captureRoutes(cfg.Addresses, routes.get(), excluded.get())
 	s.serve.MTU = cfg.MTU
 	// The OS that routes the device's own addresses into it expects them to answer ICMP echo, and the ready page is next to them.
 	for _, address := range cfg.Addresses {
@@ -135,8 +135,7 @@ func run(ctx context.Context, s settings) error {
 	if err != nil {
 		return err
 	}
-	capture := tun.CaptureRoutes(cfg)
-	log.Printf("interface %s up, %d routes captured", dev.Interface, len(capture))
+	log.Printf("interface %s up, %d routes captured", dev.Interface, len(dev.Routes().Prefixes()))
 	for _, w := range dev.Warnings {
 		log.Printf("warning: %s", w)
 	}
@@ -146,15 +145,53 @@ func run(ctx context.Context, s settings) error {
 	}
 
 	// The conns are those of package bypass, bound to the default interface; ICMP echo is relayed with sockets bound the same way.
-	listen := bypass.NewListenConfig(capture)
+	listen := bypass.NewListenConfig(dev.Routes)
 	s.relay.ICMPListenConfig = listen
-	dial, listenPacket := s.relay.Track(ctx, bypass.NewDialer(capture).DialContext, listen.ListenPacket)
+	dial, listenPacket := s.relay.Track(ctx, bypass.NewDialer(dev.Routes).DialContext, listen.ListenPacket)
 	err = tun.Serve(ctx, dev, s.relay.Handler(dial, listenPacket), s.serve)
 	if ctx.Err() != nil {
 		log.Printf("interface %s down", dev.Interface)
 		return nil
 	}
 	return err
+}
+
+// describedList is a list of prefixes whose usage describes its defaults rather than list them.
+type describedList struct {
+	*list[netip.Prefix]
+	defaults string
+}
+
+func (l *describedList) String() string {
+	switch {
+	case l == nil || l.list == nil:
+		return ""
+	case !l.set:
+		return l.defaults
+	}
+	return l.list.String()
+}
+
+// familiesRoute stands in -route for the whole of each family of -addr, which captureRoutes puts in its place once -addr is known: no prefix the flag parses is invalid.
+var familiesRoute netip.Prefix
+
+// newRouteFlags returns the values of -route, by default the whole of each family of -addr, and -exclude, by default tun.DefaultExclude.
+func newRouteFlags() (routes, excluded *describedList) {
+	return &describedList{newPrefixList([]netip.Prefix{familiesRoute}), "each family of -addr"},
+		&describedList{newPrefixList(tun.DefaultExclude().Prefixes()), "the blocks no route reaches, loopback, link-local and multicast, but NAT64"}
+}
+
+// captureRoutes returns the routes of the flags: those of -route, with the whole of each family of addresses for familiesRoute, less those of -exclude.
+func captureRoutes(addresses, routes, excluded []netip.Prefix) []netip.Prefix {
+	var base netset.Prefixes
+	for _, p := range routes {
+		if p == familiesRoute {
+			base = base.Union(netset.Families(addresses))
+		} else {
+			base = base.Union(netset.PrefixesOf(p))
+		}
+	}
+	return base.Difference(netset.PrefixesOf(excluded...)).Prefixes()
 }
 
 // readyAddrs returns, for each of the device's addresses, the address that serves the ready page: the next one of its subnet, else the one before.

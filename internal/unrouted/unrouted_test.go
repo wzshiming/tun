@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/wzshiming/netflow/prefixes"
+	"github.com/wzshiming/netflow/netset"
 )
 
 func TestBlocks(t *testing.T) {
@@ -34,7 +34,7 @@ func TestBlocks(t *testing.T) {
 // TestPrefixesLessNAT64 checks what a TUN with an address of each family captures when it carves out Prefixes less NAT64.
 func TestPrefixesLessNAT64(t *testing.T) {
 	addresses := []netip.Prefix{netip.MustParsePrefix("198.18.0.1/30"), netip.MustParsePrefix("fd00:6a77:7761::1/64")}
-	routes := prefixes.Difference(prefixes.Families(addresses), prefixes.Difference(Prefixes(), NAT64()))
+	routes := netset.Families(addresses).Difference(netset.PrefixesOf(Prefixes()...).Difference(netset.PrefixesOf(NAT64()...))).Prefixes()
 	contains := func(s string) bool {
 		addr := netip.MustParseAddr(s)
 		return slices.ContainsFunc(routes, func(p netip.Prefix) bool { return p.Contains(addr) })

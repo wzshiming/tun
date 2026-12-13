@@ -17,7 +17,7 @@ func (c *ttChanges) generation() (uint64, bool) { return c.gen, c.watching }
 func TestNewDialerLooksUpAgainAfterChangeEvent(t *testing.T) {
 	l, b := &ttLookup{}, &ttBinder{}
 	changes := &ttChanges{watching: true}
-	control := newDialer(ttCaptureAll, l.lookup, b.bind, ttNow, changes).Control
+	control := newDialer(ttFixed(ttCaptureAll), l.lookup, b.bind, ttNow, changes).Control
 	dial := func() {
 		t.Helper()
 		if err := control("tcp4", "198.18.5.5:80", &ttRawConn{}); err != nil {
@@ -42,7 +42,7 @@ func TestNewDialerLooksUpAgainAfterChangeEvent(t *testing.T) {
 func TestNewListenConfigLooksUpAgainAfterChangeEvent(t *testing.T) {
 	l, b := &ttLookup{}, &ttBinder{}
 	changes := &ttChanges{watching: true}
-	control := newListenConfig(l.lookup, b.bind, ttNow, changes).Control
+	control := newListenConfig(ttFixed(ttCaptureAll), l.lookup, b.bind, ttNow, changes).Control
 	for i := range 3 {
 		if i == 2 {
 			changes.gen++

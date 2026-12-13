@@ -3,7 +3,6 @@ package bypass
 import (
 	"errors"
 	"fmt"
-	"github.com/wzshiming/netflow/defaultroute"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,12 +10,15 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/wzshiming/netflow/defaultroute"
+	"github.com/wzshiming/netflow/netset"
 )
 
 // ttListenControl wires newListenConfig to the fakes at a clock frozen at ttT0.
 func ttListenControl(t *testing.T, l *ttLookup, b *ttBinder) func(network, address string, c syscall.RawConn) error {
 	t.Helper()
-	lc := newListenConfig(l.lookup, b.bind, ttNow, &ttChanges{})
+	lc := newListenConfig(ttFixed(ttCaptureAll), l.lookup, b.bind, ttNow, &ttChanges{})
 	if lc == nil || lc.Control == nil {
 		t.Fatal("newListenConfig returned no Control hook")
 	}
@@ -92,15 +94,23 @@ func TestNewListenConfigControlRefusesBareNetworkWithoutFamily(t *testing.T) {
 	}
 }
 
-func TestNewListenConfigWithoutCaptureHasNoControl(t *testing.T) {
-	if lc := NewListenConfig(nil); lc == nil || lc.Control != nil {
-		t.Errorf("NewListenConfig(nil) = %+v, want a zero-value ListenConfig", lc)
+// A socket opened while the capture is empty is left unbound, and one opened once it is not is bound: the capture is read at each socket.
+func TestListenConfigBindsWhileTheCaptureHoldsSomething(t *testing.T) {
+	var capture netset.Prefixes
+	l, b := &ttLookup{}, &ttBinder{}
+	lc := newListenConfig(func() netset.Prefixes { return capture }, l.lookup, b.bind, ttNow, &ttChanges{})
+	if err := lc.Control("udp4", "0.0.0.0:0", nil); err != nil || len(b.calls) != 0 {
+		t.Fatalf("Control with an empty capture = %v, bind calls %+v; want no bind", err, b.calls)
+	}
+	capture = ttCaptureAll
+	if err := lc.Control("udp4", "0.0.0.0:0", nil); err != nil || len(b.calls) != 1 {
+		t.Fatalf("Control once the capture holds something = %v, bind calls %+v; want one bind", err, b.calls)
 	}
 }
 
 func TestNewListenConfigListenPacketBareUDPReachesControlFamilySuffixed(t *testing.T) {
 	l, b := &ttLookup{}, &ttBinder{}
-	lc := newListenConfig(l.lookup, b.bind, ttNow, &ttChanges{})
+	lc := newListenConfig(ttFixed(ttCaptureAll), l.lookup, b.bind, ttNow, &ttChanges{})
 	var networks []string
 	control := lc.Control
 	lc.Control = func(network, address string, c syscall.RawConn) error {
@@ -127,7 +137,7 @@ func TestNewListenConfigListenUnixSucceeds(t *testing.T) {
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	path := filepath.Join(dir, "s")
-	ln, err := NewListenConfig(ttCaptureAll).Listen(t.Context(), "unix", path)
+	ln, err := NewListenConfig(ttFixed(ttCaptureAll)).Listen(t.Context(), "unix", path)
 	if err != nil {
 		t.Fatalf("Listen(unix, %s) with a capture error = %v, want nil", path, err)
 	}
@@ -150,7 +160,7 @@ func TestNewListenConfigControlBindsNoUnixSocket(t *testing.T) {
 
 func TestNewListenConfigListenPacketFailsWithoutDefaultRoute(t *testing.T) {
 	l, b := &ttLookup{err: fmt.Errorf("tt: %w", defaultroute.ErrNoDefaultRoute)}, &ttBinder{}
-	conn, err := newListenConfig(l.lookup, b.bind, ttNow, &ttChanges{}).ListenPacket(t.Context(), "udp4", "127.0.0.1:0")
+	conn, err := newListenConfig(ttFixed(ttCaptureAll), l.lookup, b.bind, ttNow, &ttChanges{}).ListenPacket(t.Context(), "udp4", "127.0.0.1:0")
 	if err == nil {
 		conn.Close()
 	}
@@ -180,7 +190,7 @@ func TestNewListenConfigControlInvalidatesCacheAfterBindError(t *testing.T) {
 func TestNewListenConfigControlReusesLookupWithinTTL(t *testing.T) {
 	l, b := &ttLookup{}, &ttBinder{}
 	now := ttT0
-	lc := newListenConfig(l.lookup, b.bind, func() time.Time { return now }, &ttChanges{})
+	lc := newListenConfig(ttFixed(ttCaptureAll), l.lookup, b.bind, func() time.Time { return now }, &ttChanges{})
 	for _, at := range []time.Duration{0, ttWithinTTL} {
 		now = ttT0.Add(at)
 		if err := lc.Control("udp4", ":0", &ttRawConn{}); err != nil {

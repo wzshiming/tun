@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -47,14 +48,25 @@ func steps(t tools, name string, cfg Config) ([]step, error) {
 	}
 	add(false, t.ifconfig, name, "up")
 	for _, p := range installRoutes(cfg) {
-		if p.Addr().Is4() {
-			add(false, t.route, "-n", "add", "-inet", p.String(), "-interface", name)
-		} else {
-			add(true, t.route, "-n", "add", "-inet6", p.String(), "-interface", name)
-		}
+		add(p.Addr().Is6(), routeArgv(t, name, cfg, true, p)...)
 	}
-	ss[lastV4].after = afterIPv4
+	// Without an IPv4 address no socket is bound for IPv4, so no scoped default is needed.
+	if a4.IsValid() {
+		ss[lastV4].after = afterIPv4
+	}
 	return ss, nil
+}
+
+// routeArgv returns the command that adds, or deletes, the capture route p.
+func routeArgv(t tools, name string, _ Config, add bool, p netip.Prefix) []string {
+	verb, family := "delete", "-inet"
+	if add {
+		verb = "add"
+	}
+	if p.Addr().Is6() {
+		family = "-inet6"
+	}
+	return []string{t.route, "-n", verb, family, p.String(), "-interface", name}
 }
 
 // afterIPv4 runs once the last IPv4 step, the last IPv4 capture route, succeeded; a scoped default route that fails only warns.
@@ -113,9 +125,10 @@ func ensureScoped(ctx context.Context, route string, run runFunc, def gatewayRou
 var followSettle = 200 * time.Millisecond
 
 // follow keeps the scoped default route configure added in step with the default route as the network changes, as when another Wi-Fi network or interface takes over,
-// until the stop it returns: once each burst of routing socket messages settles, it ensures the scoped default for the default route then, unless the routing table holds it.
-func follow(t tools, _ string, cfg Config, run runFunc) (stop func()) {
-	if a4, _ := addresses(cfg); !a4.IsValid() || t.route == "" {
+// until the stop it returns: once each burst of routing socket messages settles, it ensures the scoped default for the default route then, unless the routing table holds it,
+// while hasV4 reports that the TUN holds an IPv4 address.
+func follow(t tools, _ string, hasV4 func() bool, run runFunc) (stop func()) {
+	if t.route == "" {
 		return func() {}
 	}
 	m, err := routesock.Subscribe()
@@ -124,6 +137,9 @@ func follow(t tools, _ string, cfg Config, run runFunc) (stop func()) {
 		return func() {}
 	}
 	check := func(k *scopedKeeper) {
+		if !hasV4() {
+			return
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		def, ok := defaultGateway(ctx, t.route)
@@ -186,6 +202,39 @@ var hasScopedDefault = func(def gatewayRoute) bool {
 		}
 	}
 	return false
+}
+
+// liveOpsOf returns the commands, carried out with run, that change the configuration of the TUN name opened as base.
+func liveOpsOf(t tools, name string, _ int, base Config, run runFunc) liveOps {
+	return liveOps{
+		setMTU: func(ctx context.Context, mtu int, _ Config) error {
+			return run(ctx, []string{t.ifconfig, name, "mtu", strconv.Itoa(mtu)})
+		},
+		address: func(ctx context.Context, add bool, p netip.Prefix, _ Config) error {
+			switch {
+			case add && p.Addr().Is4():
+				return run(ctx, []string{t.ifconfig, name, "inet", p.String(), p.Addr().String(), "alias"})
+			case add:
+				return run(ctx, []string{t.ifconfig, name, "inet6", p.String(), "alias"})
+			case p.Addr().Is4():
+				return run(ctx, []string{t.ifconfig, name, "inet", p.Addr().String(), "-alias"})
+			}
+			return run(ctx, []string{t.ifconfig, name, "inet6", p.Addr().String(), "-alias"})
+		},
+		route: func(ctx context.Context, add bool, p netip.Prefix) error {
+			return run(ctx, routeArgv(t, name, base, add, p))
+		},
+		// The first IPv4 address needs the scoped default that configure ensures after the IPv4 steps.
+		after: func(ctx context.Context, from, to Config) string {
+			if f4, _ := addresses(from); f4.IsValid() {
+				return ""
+			}
+			if t4, _ := addresses(to); !t4.IsValid() {
+				return ""
+			}
+			return afterIPv4(ctx, t, run)
+		},
+	}
 }
 
 // unconfigure has nothing to undo on darwin: the routes go with the TUN, and the scoped default stays for the interface it serves.

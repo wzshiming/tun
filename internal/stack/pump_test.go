@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"golang.zx2c4.com/wireguard/tun"
 	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
@@ -63,9 +64,9 @@ func (d *capDevice) Write(bufs [][]byte, offset int) (int, error) {
 	return len(bufs), nil
 }
 
-// A Linux TUN with offloads coalesces a flow's segments into the first one's buffer, within its capacity, so a batching device gets room for 65535 bytes; one that takes a packet at a time, the MTU's.
+// A Linux TUN with offloads coalesces a flow's segments into the first one's buffer, within its capacity, so a batching device gets room for 65535 bytes; so does one that takes a packet at a time, whose MTU may grow.
 func TestWritePacketsLeavesABatchingDeviceRoomToCoalesce(t *testing.T) {
-	for _, tc := range []struct{ batch, room int }{{1, testMTU}, {testBatch, 65535}} {
+	for _, tc := range []struct{ batch, room int }{{1, 65535}, {testBatch, 65535}} {
 		dev := &capDevice{batch: tc.batch, room: make(chan int, 1)}
 		ep := channel.New(16, testMTU, "")
 		ctx, cancel := context.WithCancel(context.Background())
@@ -85,5 +86,69 @@ func TestWritePacketsLeavesABatchingDeviceRoomToCoalesce(t *testing.T) {
 		cancel()
 		<-done
 		ep.Close()
+	}
+}
+
+// sizeDevice records the size of each packet it is written.
+type sizeDevice struct {
+	writeFailDevice
+	sizes chan int
+}
+
+func (d *sizeDevice) BatchSize() int { return 1 }
+
+func (d *sizeDevice) Write(bufs [][]byte, offset int) (int, error) {
+	for _, b := range bufs {
+		d.sizes <- len(b) - offset
+	}
+	return len(bufs), nil
+}
+
+// A packet over the MTU of the link when it was made goes out once the MTU grows past it.
+func TestWritePacketsFollowsTheMTUOfTheLink(t *testing.T) {
+	dev := &sizeDevice{sizes: make(chan int, 1)}
+	ep := channel.New(16, 1280, "")
+	defer ep.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		writePackets(ctx, dev, ep, func(string, ...any) {})
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	write := func(n int) {
+		p := make([]byte, n)
+		p[0] = 0x45
+		pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(p)})
+		var pkts stack.PacketBufferList
+		pkts.PushBack(pkt)
+		ep.WritePackets(pkts)
+		pkt.DecRef()
+	}
+	write(2000) // over the MTU: dropped
+	write(100)
+	if got := testReceive(t, dev.sizes, "the packet within the MTU"); got != 100 {
+		t.Fatalf("device got a packet of %d bytes, want the 100-byte one alone", got)
+	}
+	ep.SetMTU(9000)
+	write(2000)
+	if got := testReceive(t, dev.sizes, "the packet within the grown MTU"); got != 2000 {
+		t.Errorf("device got a packet of %d bytes, want 2000", got)
+	}
+}
+
+func TestDrainEventsFollowsEachMTUUpdate(t *testing.T) {
+	events := make(chan tun.Event, 3)
+	events <- tun.EventUp
+	events <- tun.EventMTUUpdate
+	events <- tun.EventMTUUpdate
+	close(events)
+	updates := 0
+	drainEvents(events, nil, func() { updates++ })
+	if updates != 2 {
+		t.Errorf("mtuUpdate called %d times, want 2", updates)
 	}
 }

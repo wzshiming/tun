@@ -27,17 +27,20 @@ import (
 	"github.com/wzshiming/netflow/handler/icmp"
 	"github.com/wzshiming/netflow/handler/tcp"
 	"github.com/wzshiming/netflow/handler/udp"
+	"github.com/wzshiming/netflow/netset"
 	"github.com/wzshiming/tun"
 	"github.com/wzshiming/tun/elevated"
 	"github.com/wzshiming/tun/internal/stack"
-	"github.com/wzshiming/tun/internal/unrouted"
 )
 
 // ttDNSQuery is a DNS query for the A record of example.com.
 const ttDNSQuery = "\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x01\x00\x01"
 
 // ttCaptureLab is a capture list covering only the benchmarking and documentation ranges.
-var ttCaptureLab = []netip.Prefix{netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("2001:db8::/32")}
+var ttCaptureLab = netset.PrefixesOf(netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("2001:db8::/32"))
+
+// ttCaptureLabFunc is ttCaptureLab as package bypass takes it.
+func ttCaptureLabFunc() netset.Prefixes { return ttCaptureLab }
 
 // ttUDPEchoTarget is a TEST-NET-2 destination whose prefix ttServeDev relays, which tests redirect to a loopback echo server.
 var ttUDPEchoTarget = netip.MustParseAddrPort("198.51.100.1:5000")
@@ -69,9 +72,10 @@ func (p ttExecProc) Wait() error {
 	return err
 }
 
-// ttConfig is the TUN every e2e test opens, with bypass and the default reserved blocks as its Bypass, and their default Include, as cmd/tun does by default.
+// ttConfig is the TUN every e2e test opens, with the default routes, as cmd/tun gives by default, less bypass.
 func ttConfig(bypass []netip.Prefix) tun.Config {
-	return tun.Config{Addresses: ttPrefixes("198.18.0.1/30", "fd00:6a77:7761::1/64"), MTU: 1500, Bypass: slices.Concat(bypass, unrouted.Prefixes()), Include: unrouted.NAT64()}
+	addresses := ttPrefixes("198.18.0.1/30", "fd00:6a77:7761::1/64")
+	return tun.Config{Addresses: addresses, MTU: 1500, Routes: tun.DefaultRoutes(addresses).Difference(netset.PrefixesOf(bypass...)).Prefixes()}
 }
 
 func ttPrefixes(s ...string) []netip.Prefix {

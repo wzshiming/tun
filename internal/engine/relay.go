@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -46,7 +47,32 @@ func openViaRelay(ctx context.Context, cfg Config, start privileged.Start) (*Dev
 	conn.SetDeadline(time.Time{})
 	dev := relay.New(conn, rep.Name, cfg.MTU)
 	dev.Exited, dev.ExitTimeout = h.Done(), helperExitTimeout
-	return &Device{Device: dev, Interface: rep.Name, Warnings: rep.Warnings}, nil
+	hd := heldOf(cfg, rep.Warnings)
+	if rep.Held != nil {
+		hd = *rep.Held
+	}
+	ld := newLiveDevice(dev, hd.MTU, nil)
+	l := newLive(cfg, hd, ld, func(ctx context.Context, _ held, to Config) (*held, []string, error) {
+		return relayReconfigure(ctx, dev, to)
+	})
+	return &Device{Device: ld, Interface: rep.Name, Warnings: rep.Warnings, live: l}, nil
+}
+
+// relayReconfigure has the helper at the other end of dev reconfigure its TUN to to.
+func relayReconfigure(ctx context.Context, dev *relay.Device, to Config) (*held, []string, error) {
+	req, err := json.Marshal(reconfigureRequest{Config: to})
+	if err != nil {
+		return nil, nil, err
+	}
+	ans, err := dev.Control(ctx, req)
+	if err != nil {
+		return nil, nil, fmt.Errorf("tun: tun helper: %w", err)
+	}
+	var rep reconfigureReply
+	if err := json.Unmarshal(ans, &rep); err != nil {
+		return nil, nil, fmt.Errorf("tun: tun helper: %w", err)
+	}
+	return fromReply(rep)
 }
 
 // serveHelper is the tun-helper side of openViaRelay: it opens the requested TUN with open and relays its packets over conn until either ends.
@@ -58,11 +84,21 @@ func serveHelper(conn net.Conn, open func(context.Context, Config) (*Device, err
 		return 1
 	}
 	defer dev.Close()
-	if err := frame.Write(conn, reply{Name: dev.Interface, Warnings: dev.Warnings}); err != nil {
+	if err := frame.Write(conn, reply{Name: dev.Interface, Warnings: dev.Warnings, Held: dev.heldReply()}); err != nil {
 		fmt.Fprintln(os.Stderr, "tun-helper: send reply:", err)
 		return 1
 	}
 	conn.SetDeadline(time.Time{})
-	relay.Pump(dev, conn)
+	relay.Pump(dev, conn, func(b []byte) []byte {
+		var req reconfigureRequest
+		var rep reconfigureReply
+		if err := json.Unmarshal(b, &req); err != nil {
+			rep = reconfigureReply{Held: dev.held(), Error: err.Error()}
+		} else {
+			rep = answerReconfigure(dev, req)
+		}
+		ans, _ := json.Marshal(rep)
+		return ans
+	})
 	return 0
 }

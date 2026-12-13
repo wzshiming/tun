@@ -18,7 +18,7 @@ import (
 	"github.com/wzshiming/elevate"
 
 	"github.com/wzshiming/netflow/defaultroute"
-	"github.com/wzshiming/netflow/prefixes"
+	"github.com/wzshiming/netflow/netset"
 	"github.com/wzshiming/tun"
 	"github.com/wzshiming/tun/bypass"
 	"github.com/wzshiming/tun/internal/hook"
@@ -52,22 +52,19 @@ func TestE2EHelper(t *testing.T) {
 		return ttExecProc{cmd}, nil
 	}
 
-	// Bypassing everything else keeps the runner's own traffic off the TUN.
+	// Routing these alone keeps the runner's own traffic off the TUN.
 	captured := ttPrefixes("1.1.1.1/32", "2606:4700:4700::1111/128", netip.PrefixFrom(ttUDPEchoTarget.Addr(), 32).String(), netip.PrefixFrom(ttConeSecondTarget.Addr(), 32).String(), netip.PrefixFrom(ttServed, 32).String())
-	// Captured takes a prefix of each family to cover, here the whole of it.
-	cfg := ttConfig(prefixes.Difference(ttPrefixes("0.0.0.0/0", "::/0"), captured))
-	// Nothing within the bypass is taken back, NAT64 included.
-	cfg.Include = nil
-	want := captured
-	if got := tun.CaptureRoutes(cfg); len(got) != len(want) || slices.ContainsFunc(want, func(p netip.Prefix) bool { return !slices.Contains(got, p) }) {
-		t.Fatalf("CaptureRoutes = %v, want exactly %v", got, want)
-	}
+	cfg := ttConfig(nil)
+	cfg.Routes = captured
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	dev := ttOpen(t, ctx, cfg)
 	if len(dev.Warnings) != 0 {
 		t.Fatalf("Open warned: %q", dev.Warnings)
+	}
+	if got, want := dev.Routes(), netset.PrefixesOf(captured...); !got.Equal(want) {
+		t.Fatalf("dev.Routes = %v, want exactly %v", got, want)
 	}
 	echo := ttServeLocal(t, ttEchoServer)
 	rec := &ttDialRecorder{
@@ -154,6 +151,24 @@ func TestE2EHelper(t *testing.T) {
 			}
 		}
 	})
+	t.Run("reconfigure", func(t *testing.T) {
+		// 8.8.8.8 comes in and 1.1.1.1 leaves, while the device serves.
+		routes := append(slices.DeleteFunc(slices.Clone(captured), func(p netip.Prefix) bool { return p.String() == "1.1.1.1/32" }), netip.MustParsePrefix("8.8.8.8/32"))
+		to := dev.Config()
+		to.Routes = routes
+		if w, err := dev.Reconfigure(ctx, to); err != nil || len(w) != 0 {
+			t.Fatalf("Reconfigure = %q, %v", w, err)
+		}
+		if got := ttRouteDev(t, "8.8.8.8"); got != dev.Interface {
+			t.Errorf("route to 8.8.8.8 leaves through %q after Reconfigure, want %s", got, dev.Interface)
+		}
+		if got := ttRouteDev(t, "1.1.1.1"); got == dev.Interface {
+			t.Errorf("route to 1.1.1.1 leaves through %s after Reconfigure, want it off the TUN", got)
+		}
+		if got, want := dev.Routes(), netset.PrefixesOf(routes...); !got.Equal(want) {
+			t.Errorf("dev.Routes = %v, want %v", got, want)
+		}
+	})
 
 	ttTeardown(t, cancel, errCh, dev)
 	conn, err := net.DialTimeout("tcp", echo, 5*time.Second)
@@ -175,18 +190,6 @@ func TestE2ERoot(t *testing.T) {
 	}
 	// Loopback, the private ranges, IPv6 link-local and ULA stay off the TUN.
 	cfg := ttConfig(ttPrefixes("127.0.0.1/32", "::1/128", "192.168.0.0/16", "10.0.0.0/8", "fe80::/64", "fd00::/8"))
-	capture := tun.CaptureRoutes(cfg)
-	if len(capture) <= 20 {
-		t.Fatalf("CaptureRoutes = %v, want more than 20 routes", capture)
-	}
-	for _, kept := range ttPrefixes("10.0.0.0/8", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/3", "::/128", "::1/128") {
-		if i := slices.IndexFunc(capture, kept.Overlaps); i >= 0 {
-			t.Fatalf("capture route %v overlaps %v, which must stay off the TUN", capture[i], kept)
-		}
-	}
-	rec := &ttDialRecorder{base: bypass.NewDialer(capture)}
-	rec.logDialErrorsOnFailure(t)
-
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	ttLogRoutes(t, "before Open", phys.Name)
@@ -194,6 +197,17 @@ func TestE2ERoot(t *testing.T) {
 	if len(dev.Warnings) != 0 {
 		t.Fatalf("Open warned: %q", dev.Warnings)
 	}
+	capture := dev.Routes()
+	if len(capture.Prefixes()) <= 20 {
+		t.Fatalf("dev.Routes = %v, want more than 20 routes", capture)
+	}
+	for _, kept := range ttPrefixes("10.0.0.0/8", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/3", "::/128", "::1/128") {
+		if capture.Overlaps(kept) {
+			t.Fatalf("capture %v overlaps %v, which must stay off the TUN", capture, kept)
+		}
+	}
+	rec := &ttDialRecorder{base: bypass.NewDialer(dev.Routes)}
+	rec.logDialErrorsOnFailure(t)
 	// Sockets bound to phys need a default route scoped to it; the "\n" keeps en1 from matching en10.
 	if scoped := ttLogRoutes(t, "after Open", phys.Name); runtime.GOOS == "darwin" && !strings.Contains(scoped, "interface: "+phys.Name+"\n") {
 		t.Errorf("route -n get -inet -ifscope %s 1.1.1.1 found no route through %s, want the default route Open scopes to it", phys.Name, phys.Name)

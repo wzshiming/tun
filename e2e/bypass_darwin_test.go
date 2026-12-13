@@ -25,7 +25,7 @@ func TestE2EBypassBindsUDPToIPv4DefaultInterface(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	// Connecting a UDP socket only records the peer; no packet leaves the host.
-	conn, err := bypass.NewDialer(ttCaptureLab).DialContext(ctx, "udp4", "198.18.0.1:9")
+	conn, err := bypass.NewDialer(ttCaptureLabFunc).DialContext(ctx, "udp4", "198.18.0.1:9")
 	if err != nil {
 		t.Fatalf("DialContext(udp4, 198.18.0.1:9) error = %v", err)
 	}
@@ -46,7 +46,7 @@ func TestE2EBypassListenConfigBindsUDPToIPv4DefaultInterface(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	conn, err := bypass.NewListenConfig(ttCaptureLab).ListenPacket(ctx, "udp4", ":0")
+	conn, err := bypass.NewListenConfig(ttCaptureLabFunc).ListenPacket(ctx, "udp4", ":0")
 	if err != nil {
 		t.Fatalf("ListenPacket(udp4, :0) error = %v", err)
 	}

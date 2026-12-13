@@ -21,7 +21,6 @@ import (
 	"github.com/wzshiming/tun/internal/hook"
 	"github.com/wzshiming/tun/internal/netlink"
 	"github.com/wzshiming/tun/internal/stack"
-	"github.com/wzshiming/tun/internal/unrouted"
 )
 
 // rpFilterChildEnv marks the copy of the test binary that TestE2ERootStrictRPFilter runs in a new network namespace.
@@ -90,7 +89,8 @@ func rpFilterChild(t *testing.T) {
 		}
 	}
 
-	cfg := tun.Config{Addresses: ttPrefixes("198.18.0.1/30"), MTU: 1500, Bypass: unrouted.Prefixes(), Include: unrouted.NAT64()}
+	addresses := ttPrefixes("198.18.0.1/30")
+	cfg := tun.Config{Addresses: addresses, MTU: 1500, Routes: tun.DefaultRoutes(addresses).Prefixes()}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	dev := ttOpen(t, ctx, cfg)
@@ -101,7 +101,7 @@ func rpFilterChild(t *testing.T) {
 		t.Fatalf("route to %s leaves through %q, want %s", rpServer.Addr(), got, dev.Interface)
 	}
 	mux := netflow.NewServeMux()
-	mux.Handle("tcp", "", &tcp.Handler{DialContext: bypass.NewDialer(tun.CaptureRoutes(cfg)).DialContext})
+	mux.Handle("tcp", "", &tcp.Handler{DialContext: bypass.NewDialer(dev.Routes).DialContext})
 	errCh := make(chan error, 1)
 	go func() { errCh <- stack.Serve(ctx, dev, mux, stack.Options{}) }()
 

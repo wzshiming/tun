@@ -3,6 +3,7 @@ package relay
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
@@ -73,7 +74,7 @@ func ttRelayPair(t *testing.T) (*Device, *ttRelayFakeDev, <-chan error) {
 	fake := ttRelayNewFakeDev()
 	relay := New(a, "relay0", 1500)
 	pumped := make(chan error, 1)
-	go func() { pumped <- Pump(fake, b) }()
+	go func() { pumped <- Pump(fake, b, nil) }()
 	t.Cleanup(func() {
 		relay.Close()
 		fake.Close()
@@ -383,7 +384,7 @@ func BenchmarkRelayWrite(b *testing.B) {
 					pumped <- err
 					return
 				}
-				pumped <- Pump(fake, conn)
+				pumped <- Pump(fake, conn, nil)
 			}()
 			conn, err := net.Dial("tcp4", ln.Addr().String())
 			if err != nil {
@@ -516,7 +517,7 @@ func ttRelayPumpFrames(t *testing.T, frames []byte) ([][][]byte, error) {
 	dev := ttRelayBatchDev{ttRelayNewFakeDev(), make(chan [][]byte, 16)}
 	defer dev.Close()
 	pumped := make(chan error, 1)
-	go func() { pumped <- Pump(dev, b) }()
+	go func() { pumped <- Pump(dev, b, nil) }()
 	go func() {
 		a.Write(frames)
 		a.Close()
@@ -561,5 +562,106 @@ func TestPumpWritesThePacketsBeforeAnOversizedFrame(t *testing.T) {
 	}
 	if err == nil || !strings.Contains(err.Error(), "exceeds") {
 		t.Fatalf("Pump = %v, want an error that the frame exceeds the limit", err)
+	}
+}
+
+// ttRelayControlPair is ttRelayPair whose Pump answers each control message with control.
+func ttRelayControlPair(t *testing.T, control func([]byte) []byte) (*Device, *ttRelayFakeDev) {
+	t.Helper()
+	a, b := net.Pipe()
+	fake := ttRelayNewFakeDev()
+	relay := New(a, "relay0", 1500)
+	go Pump(fake, b, control)
+	t.Cleanup(func() {
+		relay.Close()
+		fake.Close()
+	})
+	return relay, fake
+}
+
+func ttRelayEcho(req []byte) []byte { return append([]byte("re:"), req...) }
+
+func TestRelayControlWithoutAReadReadsItsAnswerAndKeepsThePacketsBefore(t *testing.T) {
+	relay, fake := ttRelayControlPair(t, ttRelayEcho)
+	want := ttRelayRandom(100)
+	fake.in <- want
+	// The packet is on its way, ahead of the answer; Control takes it aside for Read.
+	for i := range 3 {
+		ans, err := relay.Control(context.Background(), []byte(fmt.Sprint(i)))
+		if err != nil || string(ans) != fmt.Sprintf("re:%d", i) {
+			t.Fatalf("Control(%d) = %q, %v", i, ans, err)
+		}
+	}
+	got, err := ttRelayRead(t, relay)
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("Read after Control = %d bytes, %v; want the packet sent before", len(got), err)
+	}
+}
+
+func TestRelayControlDuringAReadTakesItsAnswerFromTheRead(t *testing.T) {
+	relay, fake := ttRelayControlPair(t, ttRelayEcho)
+	read := make(chan []byte, 1)
+	go func() {
+		p, _ := ttRelayRead(t, relay)
+		read <- p
+	}()
+	time.Sleep(50 * time.Millisecond) // the Read holds the conn
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ans, err := relay.Control(ctx, []byte("x"))
+	if err != nil || string(ans) != "re:x" {
+		t.Fatalf("Control = %q, %v", ans, err)
+	}
+	want := ttRelayRandom(10)
+	fake.in <- want
+	if got := <-read; !bytes.Equal(got, want) {
+		t.Fatalf("Read = %x, want %x", got, want)
+	}
+}
+
+func TestRelayControlWithoutAnAnswerIsEmpty(t *testing.T) {
+	relay, _ := ttRelayControlPair(t, nil)
+	ans, err := relay.Control(context.Background(), []byte("x"))
+	if err != nil || len(ans) != 0 {
+		t.Fatalf("Control = %q, %v; want an empty answer", ans, err)
+	}
+}
+
+func TestRelayControlEndsWithClose(t *testing.T) {
+	a, _ := net.Pipe() // no Pump: the request is never read
+	relay := New(a, "relay0", 1500)
+	done := make(chan error, 1)
+	go func() {
+		_, err := relay.Control(context.Background(), []byte("x"))
+		done <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	relay.Close()
+	select {
+	case err := <-done:
+		if !errors.Is(err, os.ErrClosed) {
+			t.Fatalf("Control after Close = %v, want os.ErrClosed", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Control still blocked after Close")
+	}
+}
+
+func TestPumpAnswersAControlBetweenPackets(t *testing.T) {
+	relay, fake := ttRelayControlPair(t, ttRelayEcho)
+	go func() {
+		relay.Write([][]byte{append(make([]byte, 16), 1)}, 16)
+		relay.Control(context.Background(), []byte("x"))
+		relay.Write([][]byte{append(make([]byte, 16), 2)}, 16)
+	}()
+	for _, want := range []byte{1, 2} {
+		select {
+		case p := <-fake.out:
+			if !bytes.Equal(p, []byte{want}) {
+				t.Fatalf("device got %x, want %x", p, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("packet not delivered")
+		}
 	}
 }

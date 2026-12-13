@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -164,7 +165,7 @@ func TestOpenViaRelayReturnsRelayedDevice(t *testing.T) {
 	if dev.Interface != "tun" || len(dev.Warnings) != 1 || dev.Warnings[0] != "w1" {
 		t.Errorf("Device Interface, Warnings = %q, %q, want tun, [w1]", dev.Interface, dev.Warnings)
 	}
-	if gotCfg.Name != cfg.Name || gotCfg.MTU != cfg.MTU || len(gotCfg.Addresses) != 2 || len(gotCfg.Bypass) != len(cfg.Bypass) {
+	if gotCfg.Name != cfg.Name || gotCfg.MTU != cfg.MTU || len(gotCfg.Addresses) != 2 || !slices.Equal(gotCfg.Routes, cfg.Routes) {
 		t.Errorf("helper opened %+v, want %+v", gotCfg, cfg)
 	}
 	if mtu, _ := dev.MTU(); mtu != cfg.MTU {
@@ -448,12 +449,65 @@ func TestServeHelperRejectsInvalidRequest(t *testing.T) {
 	open := func(context.Context, Config) (*Device, error) { opened = true; return nil, errors.New("tt") }
 	code := make(chan int, 1)
 	go func() { code <- serveHelper(b, open) }()
-	frame.Write(a, Config{MTU: 1500})
+	frame.Write(a, Config{MTU: 1})
 	var rep reply
 	if err := frame.Read(a, &rep); err != nil || rep.Error == "" {
 		t.Errorf("reply = %+v, %v, want an error reply", rep, err)
 	}
 	if c := <-code; c != 1 || opened {
 		t.Errorf("serveHelper = %d (opened %v), want 1 without opening", c, opened)
+	}
+}
+
+func TestOpenViaRelayReconfigureHasTheHelperReconfigureItsTUN(t *testing.T) {
+	fake := ttRelayNewFakeDev()
+	o := &ttLiveOps{fail: map[string]bool{}}
+	open := func(_ context.Context, cfg Config) (*Device, error) {
+		d := ttLiveDevice(cfg, nil, o)
+		d.Device, d.Interface = fake, "tun"
+		return d, nil
+	}
+	var args []string
+	cfg := Config{Name: "tt0", Addresses: ttPrefixes("10.0.0.1/24"), MTU: 1500, Routes: ttPrefixes("1.0.0.0/8")}
+	ttRelaySwapLaunch(t, ttRelayLaunch(open, &args))
+	dev, err := openViaRelay(t.Context(), cfg, ttStartExe("/x/app.exe"))
+	if err != nil {
+		t.Fatalf("openViaRelay: %v", err)
+	}
+	defer dev.Close()
+	if got, want := dev.Routes().Prefixes(), ttPrefixes("1.0.0.0/8"); !slices.Equal(got, want) {
+		t.Errorf("Routes = %v, want %v", got, want)
+	}
+	// A Read is in progress, as Serve keeps one: the answer comes through it.
+	read := make(chan []byte, 1)
+	go func() {
+		p, _ := ttRelayRead(t, dev)
+		read <- p
+	}()
+	to := cfg
+	to.Routes, to.MTU = ttPrefixes("9.0.0.0/8"), 1400
+	if _, err := dev.Reconfigure(t.Context(), to); err != nil {
+		t.Fatalf("Reconfigure: %v", err)
+	}
+	if want := []string{"mtu 1400", "route add 9.0.0.0/8", "route del 1.0.0.0/8"}; !slices.Equal(o.ops, want) {
+		t.Errorf("helper ops = %q, want %q", o.ops, want)
+	}
+	if got, want := dev.Routes().Prefixes(), ttPrefixes("9.0.0.0/8"); !slices.Equal(got, want) {
+		t.Errorf("Routes = %v, want %v", got, want)
+	}
+	if mtu, _ := dev.MTU(); mtu != 1400 {
+		t.Errorf("MTU = %d, want 1400", mtu)
+	}
+	o.fail["route add 7.0.0.0/8"] = true
+	to.Routes = ttPrefixes("7.0.0.0/8")
+	if _, err := dev.Reconfigure(t.Context(), to); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Errorf("Reconfigure = %v, want the helper's failure", err)
+	}
+	if got, want := dev.Routes().Prefixes(), ttPrefixes("9.0.0.0/8"); !slices.Equal(got, want) {
+		t.Errorf("Routes after the failure = %v, want %v", got, want)
+	}
+	fake.in <- []byte("ping")
+	if got := <-read; string(got) != "ping" {
+		t.Errorf("Read = %q, want ping", got)
 	}
 }

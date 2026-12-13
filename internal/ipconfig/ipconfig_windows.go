@@ -53,3 +53,22 @@ func (c LUID) AddRoutes(v6 bool, routes []netip.Prefix) error {
 	}
 	return winipcfg.LUID(c).AddRoutes(rows)
 }
+
+// FlushAddresses deletes the family's addresses from the interface.
+func (c LUID) FlushAddresses(v6 bool) error {
+	return winipcfg.LUID(c).FlushIPAddresses(family(v6))
+}
+
+// DeleteRoutes deletes the routes AddRoutes added.
+func (c LUID) DeleteRoutes(v6 bool, routes []netip.Prefix) error {
+	nextHop := netip.IPv4Unspecified()
+	if v6 {
+		nextHop = netip.IPv6Unspecified()
+	}
+	for _, p := range routes {
+		if err := winipcfg.LUID(c).DeleteRoute(p, nextHop); err != nil {
+			return err
+		}
+	}
+	return nil
+}
