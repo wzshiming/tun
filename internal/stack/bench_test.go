@@ -2,7 +2,11 @@ package stack
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"net"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -82,5 +86,39 @@ func BenchmarkUDPEcho(b *testing.B) {
 			b.Fatal(err)
 		}
 		conn.Write(msg)
+	}
+}
+
+// BenchmarkTCPUploadFlows measures the bytes clients send through Serve to a handler over several TCP connections at once, sharing b.N writes between them.
+func BenchmarkTCPUploadFlows(b *testing.B) {
+	for _, flows := range []int{1, 4, 16} {
+		b.Run(fmt.Sprintf("flows=%d", flows), func(b *testing.B) {
+			env := testServeWith(b, Options{}, testSink)
+			conns := make([]net.Conn, flows)
+			for i := range conns {
+				conns[i] = env.dialTCP(b, fmt.Sprintf("192.0.2.1:%d", 80+i))
+				defer conns[i].Close()
+				conns[i].SetDeadline(time.Now().Add(time.Minute))
+			}
+			const size = 32 << 10
+			b.SetBytes(size)
+			b.ReportAllocs()
+			var left atomic.Int64
+			left.Store(int64(b.N))
+			b.ResetTimer()
+			var wg sync.WaitGroup
+			for _, conn := range conns {
+				wg.Go(func() {
+					buf := make([]byte, size)
+					for left.Add(-1) >= 0 {
+						if _, err := conn.Write(buf); err != nil {
+							b.Error(err)
+							return
+						}
+					}
+				})
+			}
+			wg.Wait()
+		})
 	}
 }
