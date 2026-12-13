@@ -30,8 +30,8 @@ func (g *gateway) handleUDP(id stack.TransportEndpointID, pkt *stack.PacketBuffe
 	}
 	d := capture.Datagram{Payload: pkt.Data().AsRange().ToSlice(), Target: addrPort(id.LocalAddress, id.LocalPort)}
 	client := addrPort(id.RemoteAddress, id.RemotePort)
-	receive(g, &g.udp, client, d, "udp", d.Target, client, func(c *capture.Session) net.Conn {
-		reply := udpReply{session: c, s: g.s, netProto: pkt.NetworkProtocolNumber, client: client}
+	receive(g, &g.udp, client, d, "udp", d.Target, client, func(c *capture.Session, routes *routeCache) net.Conn {
+		reply := udpReply{session: c, routes: routes, netProto: pkt.NetworkProtocolNumber, client: client}
 		return &capture.PacketConn{Session: c, Client: client, Target: d.Target, WriteFrom: reply.writeFrom}
 	})
 	return true
@@ -40,7 +40,7 @@ func (g *gateway) handleUDP(id stack.TransportEndpointID, pkt *stack.PacketBuffe
 // udpReply carries the datagrams of a UDP session back to its client, writing them into the stack.
 type udpReply struct {
 	session  *capture.Session
-	s        *stack.Stack
+	routes   *routeCache
 	netProto tcpip.NetworkProtocolNumber
 	client   netip.AddrPort
 }
@@ -62,7 +62,7 @@ func (c udpReply) writeFrom(b []byte, src netip.AddrPort) (int, error) {
 	if len(b) > maxSize {
 		return 0, fmt.Errorf("stack: write udp from %v: %d-byte datagram exceeds %d bytes", src, len(b), maxSize)
 	}
-	e := writePacket(c.session, c.s, c.netProto, header.UDPProtocolNumber, ip, c.client.Addr(), header.UDPMinimumSize, b, func(route *stack.Route, pkt *stack.PacketBuffer, hdr []byte) {
+	e := writePacket(c.session, c.routes, c.netProto, header.UDPProtocolNumber, ip, c.client.Addr(), header.UDPMinimumSize, b, func(route *stack.Route, pkt *stack.PacketBuffer, hdr []byte) {
 		udpHdr := header.UDP(hdr)
 		length := uint16(pkt.Size())
 		udpHdr.Encode(&header.UDPFields{SrcPort: src.Port(), DstPort: c.client.Port(), Length: length})

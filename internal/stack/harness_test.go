@@ -246,7 +246,7 @@ func testServe(t *testing.T, opts Options) *testEnv {
 	return testServeWith(t, opts, testEcho)
 }
 
-func testServeWith(t *testing.T, opts Options, handler netflow.Handler) *testEnv {
+func testServeWith(t testing.TB, opts Options, handler netflow.Handler) *testEnv {
 	t.Helper()
 	clientDev, client, err := netstack.CreateNetTUN([]netip.Addr{testClient4, testClient6}, nil, testMTU)
 	if err != nil {
@@ -331,7 +331,7 @@ func (e *testEnv) wait(t *testing.T) error {
 	}
 }
 
-func (e *testEnv) dialTCP(t *testing.T, address string) *gonet.TCPConn {
+func (e *testEnv) dialTCP(t testing.TB, address string) *gonet.TCPConn {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(e.alive, testWait)
 	defer cancel()
@@ -357,7 +357,7 @@ func (e *testEnv) dialTCPRefused(t *testing.T, address string) {
 	}
 }
 
-func (e *testEnv) dialUDP(t *testing.T, address string) *gonet.UDPConn {
+func (e *testEnv) dialUDP(t testing.TB, address string) *gonet.UDPConn {
 	t.Helper()
 	conn, err := e.client.DialUDPAddrPort(netip.AddrPort{}, netip.MustParseAddrPort(address))
 	if err != nil {

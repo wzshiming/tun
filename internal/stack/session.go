@@ -3,6 +3,7 @@ package stack
 import (
 	"net"
 	"net/netip"
+	"sync"
 
 	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip"
@@ -12,11 +13,16 @@ import (
 )
 
 // receive queues d on the live session of key, first starting it and its flow, whose conn newConn makes, if none is live; once Serve is shutting down it drops d instead.
-func receive[K comparable](g *gateway, t *capture.Sessions[K, struct{}], key K, d capture.Datagram, network string, target, client netip.AddrPort, newConn func(*capture.Session) net.Conn) {
+// The session's replies share the routeCache newConn gets, which is released once the flow ends.
+func receive[K comparable](g *gateway, t *capture.Sessions[K, struct{}], key K, d capture.Datagram, network string, target, client netip.AddrPort, newConn func(*capture.Session, *routeCache) net.Conn) {
 	c, _, evicted, ok := t.Session(key, func(c *capture.Session) struct{} {
-		conn := newConn(c)
+		routes := &routeCache{s: g.s}
+		conn := newConn(c, routes)
 		f := capture.NewFlow(network, target, client, func() (net.Conn, error) { return conn, nil }, func() { c.Close() })
-		g.flows.Go(func() { capture.Serve(g.ctx, g.handler, f, 0, g.logger) })
+		g.flows.Go(func() {
+			defer routes.release()
+			capture.Serve(g.ctx, g.handler, f, 0, g.logger)
+		})
 		return struct{}{}
 	})
 	if !ok {
@@ -28,9 +34,51 @@ func receive[K comparable](g *gateway, t *capture.Sessions[K, struct{}], key K, 
 	c.Deliver(d)
 }
 
-// writePacket sends payload from src to dst under a transport header of hdrLen bytes, which fill writes, and touches c once it is sent.
-func writePacket(c *capture.Session, s *stack.Stack, netProto tcpip.NetworkProtocolNumber, transProto tcpip.TransportProtocolNumber, src, dst netip.Addr, hdrLen int, payload []byte, fill func(route *stack.Route, pkt *stack.PacketBuffer, hdr []byte)) tcpip.Error {
-	route, e := s.FindRoute(nicID, tcpip.AddrFromSlice(src.AsSlice()), tcpip.AddrFromSlice(dst.AsSlice()), netProto, false)
+// routeCache keeps the route of a session's latest reply, so the replies after it from the same address skip FindRoute, which under spoofing also makes and removes a temporary address each time.
+// It holds a reference to the route until release, after which every reply looks its route up again.
+type routeCache struct {
+	s     *stack.Stack
+	mu    sync.Mutex
+	src   netip.Addr
+	dst   netip.Addr
+	route *stack.Route
+	done  bool
+}
+
+// get returns the route from src to dst, which the caller releases.
+func (c *routeCache) get(netProto tcpip.NetworkProtocolNumber, src, dst netip.Addr) (*stack.Route, tcpip.Error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.route != nil && c.src == src && c.dst == dst {
+		c.route.Acquire()
+		return c.route, nil
+	}
+	route, e := c.s.FindRoute(nicID, tcpip.AddrFromSlice(src.AsSlice()), tcpip.AddrFromSlice(dst.AsSlice()), netProto, false)
+	if e != nil || c.done {
+		return route, e
+	}
+	if c.route != nil {
+		c.route.Release()
+	}
+	route.Acquire()
+	c.src, c.dst, c.route = src, dst, route
+	return route, nil
+}
+
+// release drops the cached route and stops caching.
+func (c *routeCache) release() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.done = true
+	if c.route != nil {
+		c.route.Release()
+		c.route = nil
+	}
+}
+
+// writePacket sends payload from src to dst, over a route from routes, under a transport header of hdrLen bytes, which fill writes, and touches c once it is sent.
+func writePacket(c *capture.Session, routes *routeCache, netProto tcpip.NetworkProtocolNumber, transProto tcpip.TransportProtocolNumber, src, dst netip.Addr, hdrLen int, payload []byte, fill func(route *stack.Route, pkt *stack.PacketBuffer, hdr []byte)) tcpip.Error {
+	route, e := routes.get(netProto, src, dst)
 	if e != nil {
 		return e
 	}
