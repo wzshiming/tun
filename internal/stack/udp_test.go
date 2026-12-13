@@ -175,7 +175,7 @@ func TestUDPSessionCarriesEveryTargetOfOneClientSocket(t *testing.T) {
 			sessions := make(chan session, 4)
 			env, served := udpSessionServe(t, func(_ context.Context, f netflow.Flow) {
 				s := session{target: f.Target(), client: f.Client()}
-				conn, err := f.Accept()
+				conn, err := netflow.Accept(f)
 				if err != nil {
 					return
 				}
@@ -205,7 +205,7 @@ func TestUDPSessionReadAndWriteAreTheConnectedView(t *testing.T) {
 		t.Run(fam.name, func(t *testing.T) {
 			reads := make(chan string, 2)
 			env, _ := udpSessionServe(t, func(_ context.Context, f netflow.Flow) {
-				conn, err := f.Accept()
+				conn, err := netflow.Accept(f)
 				if err != nil {
 					return
 				}
@@ -241,7 +241,7 @@ func TestUDPSessionWriteToDeliversFromAnySource(t *testing.T) {
 		t.Run(fam.name, func(t *testing.T) {
 			errs := make(chan error, 1)
 			env, _ := udpSessionServe(t, func(_ context.Context, f netflow.Flow) {
-				conn, err := f.Accept()
+				conn, err := netflow.Accept(f)
 				if err != nil {
 					errs <- err
 					return
@@ -268,7 +268,7 @@ func udpFixWriteFrom(t *testing.T, fam netip.Addr, src netip.AddrPort) (*gonet.U
 	t.Helper()
 	errs := make(chan error, 1)
 	env, _ := udpSessionServe(t, func(_ context.Context, f netflow.Flow) {
-		conn, err := f.Accept()
+		conn, err := netflow.Accept(f)
 		if err != nil {
 			errs <- err
 			return
@@ -326,7 +326,7 @@ func TestUDPSessionWriteToCarriesLargestDatagramAndRejectsLarger(t *testing.T) {
 		t.Run(fam.name, func(t *testing.T) {
 			errs := make(chan error, 2)
 			env, _ := udpSessionServe(t, func(_ context.Context, f netflow.Flow) {
-				conn, err := f.Accept()
+				conn, err := netflow.Accept(f)
 				if err != nil {
 					errs <- err
 					return
@@ -367,7 +367,7 @@ func udpDatagram(size int, tag byte) []byte {
 func TestUDPSessionReadDeadlineTimesOutAndCanBeExtended(t *testing.T) {
 	reads := make(chan udpRead, 3)
 	env, _ := udpSessionServe(t, func(_ context.Context, f netflow.Flow) {
-		conn, err := f.Accept()
+		conn, err := netflow.Accept(f)
 		if err != nil {
 			return
 		}
@@ -425,7 +425,7 @@ func TestUDPSessionReadFromPastDeadlineTimesOutWithDatagramQueued(t *testing.T) 
 func TestUDPSessionClosedByHandlerFreesClientEndpoint(t *testing.T) {
 	release := make(chan struct{})
 	env, served := udpSessionServe(t, func(_ context.Context, f netflow.Flow) {
-		conn, err := f.Accept()
+		conn, err := netflow.Accept(f)
 		if err != nil {
 			return
 		}
@@ -447,7 +447,7 @@ func TestUDPSessionRejectedByMuxIsRemoved(t *testing.T) {
 	reads := make(chan udpRead, 4)
 	env := testServeMux(t, func(m *netflow.ServeMux) {
 		m.Handle("udp", ":5353", netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
-			conn, err := f.Accept()
+			conn, err := netflow.Accept(f)
 			if err != nil {
 				return
 			}
@@ -484,13 +484,13 @@ func TestUDPSessionQueueDropsNewDatagramsBeyond128(t *testing.T) {
 	release := make(chan struct{})
 	env := testServeMux(t, func(m *netflow.ServeMux) {
 		m.Handle("udp", "", netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
-			if conn, err := f.Accept(); err == nil {
+			if conn, err := netflow.Accept(f); err == nil {
 				accepted <- conn
 			}
 			<-release
 		}))
 		m.Handle("tcp", "", netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
-			if conn, err := f.Accept(); err == nil {
+			if conn, err := netflow.Accept(f); err == nil {
 				io.Copy(conn, conn)
 			}
 		}))
@@ -529,7 +529,7 @@ func TestUDPDatagramWithBadChecksumIsDropped(t *testing.T) {
 		t.Run(fam.name, func(t *testing.T) {
 			reads := make(chan udpRead, 4)
 			env, _ := udpSessionServe(t, func(_ context.Context, f netflow.Flow) {
-				conn, err := f.Accept()
+				conn, err := netflow.Accept(f)
 				if err != nil {
 					return
 				}
@@ -583,7 +583,7 @@ func testUDPPacket(src, dst netip.AddrPort, payload string, corrupt bool) []byte
 func TestServeCancelWakesUDPHandlerBlockedInReadFrom(t *testing.T) {
 	blocked := make(chan struct{})
 	env, _ := udpSessionServe(t, func(_ context.Context, f netflow.Flow) {
-		conn, err := f.Accept()
+		conn, err := netflow.Accept(f)
 		if err != nil {
 			return
 		}

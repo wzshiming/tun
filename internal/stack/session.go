@@ -18,7 +18,7 @@ func receive[K comparable](g *gateway, t *capture.Sessions[K, struct{}], key K, 
 	c, _, evicted, ok := t.Session(key, func(c *capture.Session) struct{} {
 		routes := &routeCache{s: g.s}
 		conn := newConn(c, routes)
-		f := capture.NewFlow(network, target, client, func() (net.Conn, error) { return conn, nil }, func() { c.Close() })
+		f := capture.NewFlow(network, target, client, func() (net.Conn, error) { return conn, nil }, capture.Refuse{Reject: func() { c.Close() }})
 		g.flows.Go(func() {
 			defer routes.release()
 			capture.Serve(g.ctx, g.handler, f, 0, g.logger)

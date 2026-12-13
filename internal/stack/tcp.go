@@ -36,6 +36,6 @@ func (g *gateway) forwardTCP(r *tcp.ForwarderRequest) {
 			ep.SocketOptions().SetKeepAlive(true)
 			return gonet.NewTCPConn(&wq, ep), nil
 		},
-		func() { r.Complete(true) },
+		capture.Refuse{Reject: func() { r.Complete(true) }},
 	))
 }

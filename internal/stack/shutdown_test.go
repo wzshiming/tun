@@ -24,7 +24,7 @@ func TestServeKeepsAbortingEndpointsWhileServeFlowIsOutstanding(t *testing.T) {
 	// The handler ignores ctx and outlives the cancel until two re-abort rounds ran, or 2s passed.
 	env := testServeMux(t, func(m *netflow.ServeMux) {
 		m.Handle("tcp", "", netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
-			if _, err := f.Accept(); err != nil {
+			if _, err := netflow.Accept(f); err != nil {
 				return
 			}
 			accepted <- struct{}{}

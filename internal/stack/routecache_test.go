@@ -20,7 +20,7 @@ func TestUDPSessionRepliesAlternatingSourcesEachArriveFromTheirOwn(t *testing.T)
 			sources := []netip.AddrPort{fam.first, fam.unseen, fam.unseen, fam.first, fam.unseen}
 			errs := make(chan error, 1)
 			env, _ := udpSessionServe(t, func(_ context.Context, f netflow.Flow) {
-				conn, err := f.Accept()
+				conn, err := netflow.Accept(f)
 				if err != nil {
 					errs <- err
 					return

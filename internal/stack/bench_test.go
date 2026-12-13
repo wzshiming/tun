@@ -11,14 +11,14 @@ import (
 
 // testSink accepts every flow and discards what it reads, so a benchmark measures one direction.
 var testSink = netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
-	if conn, err := f.Accept(); err == nil {
+	if conn, err := netflow.Accept(f); err == nil {
 		io.Copy(io.Discard, conn)
 	}
 })
 
 // testSource accepts every flow and writes to it until its conn fails.
 var testSource = netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
-	conn, err := f.Accept()
+	conn, err := netflow.Accept(f)
 	if err != nil {
 		return
 	}

@@ -94,7 +94,7 @@ func TestLoggerReportsAUDPSessionEndedForTheLimit(t *testing.T) {
 	var logged logBuffer
 	events := make(chan udpLimitEvent, 16)
 	env := testServeWith(t, Options{MaxUDPSessions: 1, Logger: logged.logger()}, netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
-		conn, err := f.Accept()
+		conn, err := netflow.Accept(f)
 		if err != nil {
 			return
 		}
