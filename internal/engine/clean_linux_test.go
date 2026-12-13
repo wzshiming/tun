@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/wzshiming/elevate"
+	"github.com/wzshiming/netflow/netset"
 
 	"github.com/wzshiming/tun/internal/frame"
 	"github.com/wzshiming/tun/internal/hook"
@@ -19,7 +20,7 @@ import (
 // TestCleanRemovesTheRulesAKilledTUNLeft configures veth tt0, standing in for the TUN, in a new network namespace,
 // and removes it as the kernel does the TUN of a killed process: Clean leaves its rules while it is up, and removes them once it is gone.
 func TestCleanRemovesTheRulesAKilledTUNLeft(t *testing.T) {
-	cfg := Config{Addresses: ttPrefixes("198.18.0.1/30"), MTU: 1500, Bypass: ttPrefixes("10.0.0.0/8")}
+	cfg := Config{Addresses: ttPrefixes("198.18.0.1/30"), MTU: 1500, Routes: netset.PrefixesOf(ttPrefixes("0.0.0.0/0")...).Difference(netset.PrefixesOf(ttPrefixes("10.0.0.0/8")...)).Prefixes()}
 	err := netlink.InNewNetns(func() {
 		if err := netlink.AddVeth("tt0", "tt1"); err != nil {
 			t.Errorf("AddVeth: %v", err)

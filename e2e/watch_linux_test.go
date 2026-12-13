@@ -12,6 +12,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/wzshiming/netflow/defaultroute"
+	"github.com/wzshiming/netflow/netset"
 	"github.com/wzshiming/tun/bypass"
 	"github.com/wzshiming/tun/internal/hook"
 	"github.com/wzshiming/tun/internal/netlink"
@@ -72,7 +73,7 @@ func watchChild(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Watch: %v", err)
 	}
-	dialer := bypass.NewDialer([]netip.Prefix{netip.MustParsePrefix("198.18.0.0/15")})
+	dialer := bypass.NewDialer(func() netset.Prefixes { return netset.PrefixesOf(netip.MustParsePrefix("198.18.0.0/15")) })
 	dial := func() string {
 		t.Helper()
 		conn, err := dialer.DialContext(t.Context(), "udp4", "198.18.0.1:9")

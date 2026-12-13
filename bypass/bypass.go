@@ -1,4 +1,8 @@
-// Package bypass keeps a TUN consumer's own sockets off the TUN by binding them to the physical default-route interface, which package defaultroute of netflow tells.
+// Package bypass keeps a TUN consumer's own sockets off the TUN by binding them to the physical default-route interface, which package defaultroute of netflow tells,
+// or to an interface the caller names.
+//
+// The destinations to keep off are a function, so that they follow a TUN whose routes change: the Routes method of a tun.Device is one.
+// A set that does not change is func() netset.Prefixes { return set }.
 package bypass
 
 import (
@@ -10,6 +14,7 @@ import (
 	"time"
 
 	"github.com/wzshiming/netflow/defaultroute"
+	"github.com/wzshiming/netflow/netset"
 )
 
 // Dialer dials the connections that stay off the TUN: NewDialer sets its Control, and the rest of a net.Dialer, Timeout among them, is the caller's.
@@ -40,10 +45,10 @@ type routeChanges struct{}
 
 func (routeChanges) generation() (uint64, bool) { return defaultroute.Generation() }
 
-// NewDialer returns a dialer that binds sockets for destinations in capture to the default-route interface current at dial time.
+// NewDialer returns a dialer that binds sockets for destinations in capture, as it is at dial time, to the default-route interface current at dial time.
 // It looks the interface up again as soon as the OS announces a route or interface change, see defaultroute.Watch, and at least once a
 // minute; where route changes cannot be watched, at least once a second.
-func NewDialer(capture []netip.Prefix) *Dialer {
+func NewDialer(capture func() netset.Prefixes) *Dialer {
 	// Platforms without interface binding leave bindDefault nil.
 	if bindDefault == nil {
 		return &net.Dialer{}
@@ -51,11 +56,21 @@ func NewDialer(capture []netip.Prefix) *Dialer {
 	return newDialer(capture, lookupDefault, bindDefault, time.Now, routeChanges{})
 }
 
-func newDialer(capture []netip.Prefix, lookup lookupFunc, bind bindFunc, now func() time.Time, changes changeSource) *net.Dialer {
+// NewDialerOn is NewDialer that binds to the interface named iface, whichever interface the default route leaves through:
+// for a machine with more than one way out, or a TUN whose routes take the default interface's own destinations.
+// The interface need not be there yet: a dial fails while it is not, and finds it once it is.
+func NewDialerOn(iface string, capture func() netset.Prefixes) *Dialer {
+	if bindDefault == nil {
+		return &net.Dialer{}
+	}
+	return newDialer(capture, lookupNamed(iface), bindDefault, time.Now, routeChanges{})
+}
+
+func newDialer(capture func() netset.Prefixes, lookup lookupFunc, bind bindFunc, now func() time.Time, changes changeSource) *net.Dialer {
 	b := &defaultBinder{lookup: lookup, bind: bind, now: now, changes: changes}
 	d := &net.Dialer{
 		Control: func(network, address string, c syscall.RawConn) error {
-			ipv6, ok := shouldBind(network, address, capture)
+			ipv6, ok := shouldBind(network, address, capture())
 			if !ok {
 				return nil
 			}
@@ -74,20 +89,31 @@ func newDialer(capture []netip.Prefix, lookup lookupFunc, bind bindFunc, now fun
 // Any family without a default route fails the same way.
 // The interface is fixed when the socket is created: a later default-route change does not move the socket, so a caller
 // that wants sockets to follow it closes them on a Change from defaultroute.Watch. New sockets follow it as NewDialer's do.
-// An empty capture, or a platform that cannot bind, yields a zero-value ListenConfig.
-func NewListenConfig(capture []netip.Prefix) *ListenConfig {
-	if len(capture) == 0 || bindDefault == nil {
+// A socket opened while capture is empty is left unbound, and a platform that cannot bind yields a zero-value ListenConfig.
+func NewListenConfig(capture func() netset.Prefixes) *ListenConfig {
+	if bindDefault == nil {
 		return &net.ListenConfig{}
 	}
-	return newListenConfig(lookupDefault, bindDefault, time.Now, routeChanges{})
+	return newListenConfig(capture, lookupDefault, bindDefault, time.Now, routeChanges{})
 }
 
-func newListenConfig(lookup lookupFunc, bind bindFunc, now func() time.Time, changes changeSource) *net.ListenConfig {
+// NewListenConfigOn is NewListenConfig that binds to the interface named iface, as NewDialerOn does.
+func NewListenConfigOn(iface string, capture func() netset.Prefixes) *ListenConfig {
+	if bindDefault == nil {
+		return &net.ListenConfig{}
+	}
+	return newListenConfig(capture, lookupNamed(iface), bindDefault, time.Now, routeChanges{})
+}
+
+func newListenConfig(capture func() netset.Prefixes, lookup lookupFunc, bind bindFunc, now func() time.Time, changes changeSource) *net.ListenConfig {
 	b := &defaultBinder{lookup: lookup, bind: bind, now: now, changes: changes}
 	return &net.ListenConfig{
 		Control: func(network, address string, c syscall.RawConn) error {
 			switch network {
 			case "unix", "unixgram", "unixpacket":
+				return nil
+			}
+			if capture().IsEmpty() {
 				return nil
 			}
 			ipv6, err := listenFamily(network, address)
@@ -157,7 +183,18 @@ func lookupDefault(ipv6 bool) (boundIface, error) {
 	return boundIface{Index: iface.Index, Name: iface.Name}, nil
 }
 
-func shouldBind(network, address string, capture []netip.Prefix) (ipv6 bool, ok bool) {
+// lookupNamed returns the lookup of the interface named iface, for either family.
+func lookupNamed(iface string) lookupFunc {
+	return func(bool) (boundIface, error) {
+		i, err := net.InterfaceByName(iface)
+		if err != nil {
+			return boundIface{}, fmt.Errorf("bypass: %w", err)
+		}
+		return boundIface{Index: i.Index, Name: i.Name}, nil
+	}
+}
+
+func shouldBind(network, address string, capture netset.Prefixes) (ipv6 bool, ok bool) {
 	literal, err := netip.ParseAddr(hostOf(address))
 	if err != nil {
 		return false, false
@@ -182,12 +219,10 @@ func shouldBind(network, address string, capture []netip.Prefix) (ipv6 bool, ok 
 	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified() {
 		return false, false
 	}
-	for _, prefix := range capture {
-		if prefix.Contains(ip) {
-			return ipv6, true
-		}
+	if !capture.Contains(ip) {
+		return false, false
 	}
-	return false, false
+	return ipv6, true
 }
 
 const (

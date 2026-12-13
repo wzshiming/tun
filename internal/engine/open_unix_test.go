@@ -5,9 +5,13 @@ package engine
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wzshiming/elevate"
 
@@ -77,5 +81,47 @@ func TestOpenFailsWhenTheHelperExitsCleanlyWithoutConnecting(t *testing.T) {
 	}
 	if err == nil || !strings.Contains(err.Error(), "exited before connecting") {
 		t.Errorf("Open = %v after the helper exited 0 without connecting, want an error saying it exited before connecting", err)
+	}
+}
+
+func TestHelperReconfigureHasTheHelperReconfigureItsTUN(t *testing.T) {
+	a, b := net.Pipe()
+	defer a.Close()
+	o := &ttLiveOps{fail: map[string]bool{}}
+	cfg := ttLiveConfig("10.0.0.1/24", "1.0.0.0/8")
+	helper := ttLiveDevice(cfg, nil, o)
+	code := make(chan int, 1)
+	go func() { code <- serveReconfigure(b, helper) }()
+
+	hc := &helperControl{conn: a}
+	h, _, err := hc.reconfigure(t.Context(), held{}, ttLiveConfig("10.0.0.1/24", "9.0.0.0/8"))
+	if err != nil || h == nil || !slices.Equal(h.Installed, ttPrefixes("9.0.0.0/8")) {
+		t.Errorf("reconfigure = %+v, %v, want [9.0.0.0/8] installed", h, err)
+	}
+	o.fail["route add 7.0.0.0/8"] = true
+	h, _, err = hc.reconfigure(t.Context(), held{}, ttLiveConfig("10.0.0.1/24", "7.0.0.0/8"))
+	if err == nil || h == nil || !slices.Equal(h.Installed, ttPrefixes("9.0.0.0/8")) {
+		t.Errorf("reconfigure = %+v, %v, want [9.0.0.0/8] installed and the failure", h, err)
+	}
+	a.Close()
+	if c := <-code; c != 0 {
+		t.Errorf("serveReconfigure = %d once the parent closed, want 0", c)
+	}
+}
+
+func TestHelperReconfigureEndsWithItsContext(t *testing.T) {
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	go io.Copy(io.Discard, b) // a helper that never answers
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	hc := &helperControl{conn: a}
+	if h, _, err := hc.reconfigure(ctx, held{}, Config{MTU: 1500}); !errors.Is(err, context.DeadlineExceeded) || h != nil {
+		t.Errorf("reconfigure = %v, %v, want the context's deadline and the TUN unknown", h, err)
+	}
+	// A late reply would answer the next request: the helper is lost for reconfiguring.
+	if _, _, err := hc.reconfigure(t.Context(), held{}, Config{MTU: 1500}); err == nil || !strings.Contains(err.Error(), "lost") {
+		t.Errorf("reconfigure after a failed one = %v, want the helper lost", err)
 	}
 }

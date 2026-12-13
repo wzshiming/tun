@@ -28,6 +28,26 @@ func AddAddress(index int, p netip.Prefix) error {
 	return modify(unix.RTM_NEWADDR, unix.NLM_F_CREATE|unix.NLM_F_EXCL, b)
 }
 
+// DeleteAddress deletes p from the interface index, failing with EADDRNOTAVAIL when it does not hold p.
+func DeleteAddress(index int, p netip.Prefix) error {
+	family, addr := familyOf(p.Addr())
+	b := make([]byte, unix.SizeofIfAddrmsg)
+	b[0] = family
+	b[1] = byte(p.Bits())
+	binary.NativeEndian.PutUint32(b[4:], uint32(index))
+	b = appendAttr(b, unix.IFA_LOCAL, addr)
+	return modify(unix.RTM_DELADDR, 0, b)
+}
+
+// SetMTU sets the MTU of the interface index.
+func SetMTU(index int, mtu int) error {
+	b := make([]byte, unix.SizeofIfInfomsg)
+	b[0] = unix.AF_UNSPEC
+	binary.NativeEndian.PutUint32(b[4:], uint32(index))
+	b = appendAttr(b, unix.IFLA_MTU, binary.NativeEndian.AppendUint32(nil, uint32(mtu)))
+	return modify(unix.RTM_NEWLINK, 0, b)
+}
+
 // SetUp brings the interface index up.
 func SetUp(index int) error {
 	b := make([]byte, unix.SizeofIfInfomsg)
@@ -40,6 +60,16 @@ func SetUp(index int) error {
 
 // AddRoute adds a route to p out of the interface index to table, failing with EEXIST when the table holds one already.
 func AddRoute(index int, p netip.Prefix, table int) error {
+	return modify(unix.RTM_NEWROUTE, unix.NLM_F_CREATE|unix.NLM_F_EXCL, routeMsg(index, p, table))
+}
+
+// DeleteRoute deletes the route to p out of the interface index from table, failing with ESRCH when the table holds none.
+func DeleteRoute(index int, p netip.Prefix, table int) error {
+	return modify(unix.RTM_DELROUTE, 0, routeMsg(index, p, table))
+}
+
+// routeMsg returns the message of a route to p out of the interface index in table, as ip route add makes it without a gateway.
+func routeMsg(index int, p netip.Prefix, table int) []byte {
 	family, addr := familyOf(p.Addr())
 	b := make([]byte, unix.SizeofRtMsg)
 	b[0] = family
@@ -58,7 +88,7 @@ func AddRoute(index int, p netip.Prefix, table int) error {
 	b = appendAttr(b, unix.RTA_TABLE, binary.NativeEndian.AppendUint32(nil, uint32(table)))
 	b = appendAttr(b, unix.RTA_DST, addr[:])
 	b = appendAttr(b, unix.RTA_OIF, binary.NativeEndian.AppendUint32(nil, uint32(index)))
-	return modify(unix.RTM_NEWROUTE, unix.NLM_F_CREATE|unix.NLM_F_EXCL, b)
+	return b
 }
 
 // Route is the routing entry the kernel matched for a destination.

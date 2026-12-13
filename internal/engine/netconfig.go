@@ -16,6 +16,44 @@ type netConfigurer interface {
 	SetAddress(addr netip.Prefix) error
 	// AddRoutes routes each destination on-link into the TUN with metric 0.
 	AddRoutes(v6 bool, routes []netip.Prefix) error
+	// DeleteRoutes deletes the routes AddRoutes added.
+	DeleteRoutes(v6 bool, routes []netip.Prefix) error
+	// FlushAddresses deletes the family's addresses.
+	FlushAddresses(v6 bool) error
+}
+
+// viaOps returns the calls of c that change the configuration of a TUN configureVia configured.
+// An address takes the place of the one of its family, which is then gone already.
+func viaOps(c netConfigurer) liveOps {
+	return liveOps{
+		setMTU: func(_ context.Context, mtu int, to Config) error {
+			for _, a := range to.Addresses {
+				if err := c.SetInterface(a.Addr().Is6(), mtu); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+		address: func(_ context.Context, add bool, p netip.Prefix, to Config) error {
+			v6 := p.Addr().Is6()
+			if add {
+				if err := c.SetInterface(v6, to.MTU); err != nil {
+					return err
+				}
+				return c.SetAddress(p)
+			}
+			if slices.ContainsFunc(to.Addresses, func(a netip.Prefix) bool { return a.Addr().Is6() == v6 }) {
+				return nil
+			}
+			return c.FlushAddresses(v6)
+		},
+		route: func(_ context.Context, add bool, p netip.Prefix) error {
+			if add {
+				return c.AddRoutes(p.Addr().Is6(), []netip.Prefix{p})
+			}
+			return c.DeleteRoutes(p.Addr().Is6(), []netip.Prefix{p})
+		},
+	}
 }
 
 // configureVia configures each family of cfg that has an address, IPv4 first; an IPv6 failure only warns when IPv4 is configured.

@@ -3,19 +3,22 @@ package bypass
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"slices"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/wzshiming/netflow/netset"
 )
 
 var (
 	ttT0         = time.Date(2026, time.October, 30, 12, 0, 0, 0, time.UTC)
 	errLookup    = errors.New("tt: lookup failed")
 	errBind      = errors.New("tt: bind failed")
-	ttCaptureAll = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")}
-	ttCaptureLab = []netip.Prefix{netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("2001:db8::/32")}
+	ttCaptureAll = netset.PrefixesOf(netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0"))
+	ttCaptureLab = netset.PrefixesOf(netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("2001:db8::/32"))
 )
 
 const (
@@ -73,7 +76,7 @@ func (b *ttBinder) bind(c syscall.RawConn, iface boundIface, ipv6 bool) error {
 // ttControl wires newDialer to the fakes, capturing every destination, at a clock frozen at ttT0.
 func ttControl(t *testing.T, l *ttLookup, b *ttBinder) func(network, address string, c syscall.RawConn) error {
 	t.Helper()
-	d := newDialer(ttCaptureAll, l.lookup, b.bind, ttNow, &ttChanges{})
+	d := newDialer(ttFixed(ttCaptureAll), l.lookup, b.bind, ttNow, &ttChanges{})
 	if d == nil || d.Control == nil {
 		t.Fatal("newDialer returned no Control hook")
 	}
@@ -85,7 +88,7 @@ func TestShouldBind(t *testing.T) {
 		name     string
 		network  string
 		address  string
-		capture  []netip.Prefix
+		capture  netset.Prefixes
 		wantIPv6 bool
 		wantOK   bool
 	}{
@@ -119,8 +122,8 @@ func TestShouldBind(t *testing.T) {
 		{"IPv6 outside the capture", "tcp6", "[2001:db9::1]:443", ttCaptureLab, false, false},
 		{"IPv4-mapped IPv6 outside the capture over tcp6", "tcp6", "[::ffff:203.0.113.7]:80", ttCaptureLab, false, false},
 		// Containment is tested on the unmapped IPv4, which no IPv6 prefix contains.
-		{"IPv4-mapped IPv6 over tcp6 with only IPv6 captured", "tcp6", "[::ffff:198.18.5.5]:80", []netip.Prefix{netip.MustParsePrefix("::/0")}, false, false},
-		{"empty capture", "tcp4", "198.18.5.5:80", nil, false, false},
+		{"IPv4-mapped IPv6 over tcp6 with only IPv6 captured", "tcp6", "[::ffff:198.18.5.5]:80", netset.PrefixesOf(netip.MustParsePrefix("::/0")), false, false},
+		{"empty capture", "tcp4", "198.18.5.5:80", netset.Prefixes{}, false, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -262,7 +265,7 @@ func TestNewDialerControlLeavesLoopbackUnbound(t *testing.T) {
 
 func TestNewDialerControlLeavesUncapturedDestinationUnbound(t *testing.T) {
 	l, b := &ttLookup{}, &ttBinder{}
-	d := newDialer(ttCaptureLab, l.lookup, b.bind, ttNow, &ttChanges{})
+	d := newDialer(ttFixed(ttCaptureLab), l.lookup, b.bind, ttNow, &ttChanges{})
 	if d == nil || d.Control == nil {
 		t.Fatal("newDialer returned no Control hook")
 	}
@@ -318,5 +321,40 @@ func TestNewDialerControlInvalidatesCacheAfterBindError(t *testing.T) {
 	}
 	if want := []ttBindCall{{conn: failed, iface: ttIface(1)}, {conn: retried, iface: ttIface(2)}}; !slices.Equal(b.calls, want) {
 		t.Errorf("bind calls = %+v, want %+v: the retry binds the fresh lookup", b.calls, want)
+	}
+}
+
+// ttFixed returns the capture of a set that does not change.
+func ttFixed(set netset.Prefixes) func() netset.Prefixes {
+	return func() netset.Prefixes { return set }
+}
+
+// A dialer of a named interface binds to that interface, for either family, and fails while it is not there.
+func TestDialerOnANamedInterfaceBindsToIt(t *testing.T) {
+	ifaces, err := net.Interfaces()
+	if err != nil || len(ifaces) == 0 {
+		t.Skipf("no interface to name: %v", err)
+	}
+	named := ifaces[0]
+	b := &ttBinder{}
+	control := newDialer(ttFixed(ttCaptureAll), lookupNamed(named.Name), b.bind, ttNow, &ttChanges{}).Control
+	for _, dst := range []struct{ network, address string }{{"tcp4", "198.18.5.5:80"}, {"tcp6", "[2001:db8::1]:443"}} {
+		if err := control(dst.network, dst.address, nil); err != nil {
+			t.Fatalf("Control(%s %s) = %v", dst.network, dst.address, err)
+		}
+	}
+	for _, call := range b.calls {
+		if call.iface != (boundIface{Index: named.Index, Name: named.Name}) {
+			t.Errorf("bound to %+v, want %s (index %d)", call.iface, named.Name, named.Index)
+		}
+	}
+	if len(b.calls) != 2 {
+		t.Errorf("bind calls %+v, want one per family", b.calls)
+	}
+
+	b = &ttBinder{}
+	control = newDialer(ttFixed(ttCaptureAll), lookupNamed("tt-no-such-iface"), b.bind, ttNow, &ttChanges{}).Control
+	if err := control("tcp4", "198.18.5.5:80", nil); err == nil || len(b.calls) != 0 {
+		t.Errorf("Control on an interface that is not there = %v, bind calls %+v; want an error and no bind", err, b.calls)
 	}
 }

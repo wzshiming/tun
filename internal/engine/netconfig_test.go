@@ -76,6 +76,7 @@ func TestConfigureViaConfiguresEachFamilyInterfaceThenAddressThenRoutes(t *testi
 func TestConfigureViaSkipsAFamilyWithoutAddress(t *testing.T) {
 	cfg := ttDefaultConfig()
 	cfg.Addresses = ttPrefixes("fd00:6a77:7761::1/64")
+	cfg.Routes = ttRoutes(cfg.Addresses)
 	f := &ttWinLocalFake{}
 	if _, err := configureVia(t.Context(), cfg, f); err != nil {
 		t.Fatalf("configureVia: %v", err)
@@ -103,6 +104,7 @@ func TestConfigureViaWarnsAndSkipsIPv6WhenIPv4IsConfigured(t *testing.T) {
 func TestConfigureViaFailsOnIPv6WithoutIPv4(t *testing.T) {
 	cfg := ttDefaultConfig()
 	cfg.Addresses = ttPrefixes("fd00:6a77:7761::1/64")
+	cfg.Routes = ttRoutes(cfg.Addresses)
 	f := &ttWinLocalFake{fail: map[string]error{"addRoutes v6": errWinLocalBoom}}
 	warnings, err := configureVia(t.Context(), cfg, f)
 	if !errors.Is(err, errWinLocalBoom) || !strings.Contains(err.Error(), "routes") {
@@ -131,5 +133,53 @@ func TestConfigureViaStopsBetweenStepsOnceCancelled(t *testing.T) {
 	}
 	if len(f.calls) != 1 {
 		t.Errorf("calls = %q, want none after the cancel", f.calls)
+	}
+}
+
+func (f *ttWinLocalFake) DeleteRoutes(v6 bool, routes []netip.Prefix) error {
+	return f.do(fmt.Sprintf("deleteRoutes %s %v", ttWinLocalFamily(v6), routes))
+}
+
+func (f *ttWinLocalFake) FlushAddresses(v6 bool) error {
+	return f.do("flushAddresses " + ttWinLocalFamily(v6))
+}
+
+// ttWinLiveDevice returns a Device opened as cfg whose changes go to f through viaOps.
+func ttWinLiveDevice(cfg Config, f *ttWinLocalFake) *Device {
+	ops := viaOps(f)
+	return &Device{live: newLive(cfg, heldOf(cfg, nil), nil, func(ctx context.Context, now held, to Config) (*held, []string, error) {
+		return applyLocal(ctx, ops, cfg, now, to)
+	})}
+}
+
+func TestViaOpsAddTheNewRoutesBeforeDeletingTheOld(t *testing.T) {
+	cfg := Config{Addresses: ttPrefixes("10.0.0.1/24"), MTU: 1500, Routes: ttPrefixes("1.0.0.0/8", "2.0.0.0/8")}
+	f := &ttWinLocalFake{}
+	dev := ttWinLiveDevice(cfg, f)
+	to := cfg
+	to.Routes = ttPrefixes("2.0.0.0/8", "3.0.0.0/8")
+	if _, err := dev.Reconfigure(t.Context(), to); err != nil {
+		t.Fatal(err)
+	}
+	// 2.0.0.0/8 and 3.0.0.0/8 merge into 2.0.0.0/7, which takes the place of 2.0.0.0/8.
+	if want := []string{"addRoutes v4", "deleteRoutes v4 [1.0.0.0/8]", "deleteRoutes v4 [2.0.0.0/8]"}; !slices.Equal(f.calls, want) {
+		t.Errorf("calls = %q, want %q", f.calls, want)
+	}
+	if got, want := dev.Routes().Prefixes(), ttPrefixes("2.0.0.0/7"); !slices.Equal(got, want) {
+		t.Errorf("Routes = %v, want %v", got, want)
+	}
+}
+
+func TestViaOpsReplaceAnAddressAndFlushAFamilyGone(t *testing.T) {
+	cfg := Config{Addresses: ttPrefixes("10.0.0.1/24", "fd00::1/64"), MTU: 1500}
+	f := &ttWinLocalFake{}
+	dev := ttWinLiveDevice(cfg, f)
+	if _, err := dev.Reconfigure(t.Context(), Config{Addresses: ttPrefixes("10.9.0.1/24"), MTU: 1400}); err != nil {
+		t.Fatal(err)
+	}
+	// The MTU goes to the families the TUN goes to, the new address takes the old one's place, and IPv6 is flushed.
+	want := []string{"setInterface v4 1400", "setInterface v4 1400", "setAddress 10.9.0.1/24", "flushAddresses v6"}
+	if !slices.Equal(f.calls, want) {
+		t.Errorf("calls = %q, want %q", f.calls, want)
 	}
 }

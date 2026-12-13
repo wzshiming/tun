@@ -89,6 +89,7 @@ func TestDefaultRunRejectsUnknownSteps(t *testing.T) {
 func TestConfigureOverNetlinkInNetns(t *testing.T) {
 	cfg := ttDefaultConfig()
 	cfg.Addresses = ttPrefixes("198.18.0.1/30")
+	cfg.Routes = ttRoutes(cfg.Addresses)
 	err := netlink.InNewNetns(func() {
 		if err := netlink.AddVeth("tt0", "tt1"); err != nil {
 			t.Errorf("AddVeth: %v", err)
@@ -181,8 +182,8 @@ func TestParseRuleReadsEveryPolicyRule(t *testing.T) {
 // TestUnconfigureKeepsRulesAnotherTUNUses configures veths tt0 and ta0, standing in for two TUNs, in a new network namespace,
 // and unconfigures one at a time: the shared rules stay while the other's routes are in the capture table, and go with the last.
 func TestUnconfigureKeepsRulesAnotherTUNUses(t *testing.T) {
-	cfgA := Config{Addresses: ttPrefixes("198.18.0.1/30"), MTU: 1500, Bypass: ttPrefixes("0.0.0.0/1")}
-	cfgB := Config{Addresses: ttPrefixes("198.18.0.5/30"), MTU: 1500, Bypass: ttPrefixes("128.0.0.0/1")}
+	cfgA := Config{Addresses: ttPrefixes("198.18.0.1/30"), MTU: 1500, Routes: ttPrefixes("128.0.0.0/1")}
+	cfgB := Config{Addresses: ttPrefixes("198.18.0.5/30"), MTU: 1500, Routes: ttPrefixes("0.0.0.0/1")}
 	check := func(when string, cfg Config, wantShared, wantOwn bool) {
 		t.Helper()
 		ttCheckRules(t, when, cfg, wantShared, wantOwn)
@@ -267,7 +268,8 @@ func ttRulePresent(t *testing.T, r netlink.Rule) bool {
 func TestPolicyRulesTakeTheTableAndRulePriorityOfTheConfig(t *testing.T) {
 	cfg := ttDefaultConfig()
 	cfg.Addresses = ttPrefixes("198.18.0.1/30")
-	cfg.Table, cfg.RulePriority = 100, 1000
+	cfg.Routes = ttRoutes(cfg.Addresses)
+	cfg.Linux.Table, cfg.Linux.RulePriority = 100, 1000
 	want := []netlink.Rule{
 		{Priority: 1000, Table: unix.RT_TABLE_MAIN, SuppressPrefixlen: 0},
 		{Priority: 1001, Src: netip.MustParsePrefix("0.0.0.0/32"), Table: 100, SuppressPrefixlen: -1},
@@ -290,6 +292,92 @@ func TestPolicyRulesTakeTheTableAndRulePriorityOfTheConfig(t *testing.T) {
 	for _, s := range ss {
 		if s.argv[0] == "route" && s.argv[len(s.argv)-1] != "100" {
 			t.Errorf("step %q, want the route in table 100", s.argv)
+		}
+	}
+}
+
+func TestPolicyRulesOfStrictRoutesLeaveOutTheSuppressRule(t *testing.T) {
+	cfg := ttDefaultConfig()
+	cfg.Linux.StrictRoutes = true
+	for _, rule := range policyRules(cfg) {
+		r, err := parseRule(rule.argv)
+		if err != nil {
+			t.Fatalf("parseRule(%q): %v", rule.argv, err)
+		}
+		if r.SuppressPrefixlen >= 0 || r.Table == unix.RT_TABLE_MAIN {
+			t.Errorf("policyRules with StrictRoutes holds %q, want no rule of main", rule.argv)
+		}
+	}
+	if got, want := len(policyRules(cfg)), len(policyRules(ttDefaultConfig()))-2; got != want {
+		t.Errorf("policyRules with StrictRoutes = %d rules, want %d: those without it less the suppress rule of each family", got, want)
+	}
+}
+
+// TestStrictRoutesTakeWhatANarrowerRouteOfMainWould configures veth tt0, standing in for the TUN, with the route 10.0.0.0/8 in a new network namespace that has a LAN, 10.1.0.0/16 on lan0:
+// without StrictRoutes the LAN keeps 10.1.2.3, with it the TUN takes it, and either way the TUN takes 10.2.3.4; unconfigure leaves no rule.
+func TestStrictRoutesTakeWhatANarrowerRouteOfMainWould(t *testing.T) {
+	for _, strict := range []bool{false, true} {
+		cfg := Config{Addresses: ttPrefixes("198.18.0.1/30"), MTU: 1500, Routes: ttPrefixes("10.0.0.0/8")}
+		cfg.Linux.StrictRoutes = strict
+		err := netlink.InNewNetns(func() {
+			for _, veth := range [][2]string{{"tt0", "tt1"}, {"lan0", "lan1"}} {
+				if err := netlink.AddVeth(veth[0], veth[1]); err != nil {
+					t.Errorf("AddVeth(%s): %v", veth[0], err)
+					return
+				}
+			}
+			lan, err := net.InterfaceByName("lan0")
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if err := netlink.AddAddress(lan.Index, netip.MustParsePrefix("10.1.0.1/16")); err != nil {
+				t.Errorf("AddAddress(lan0): %v", err)
+				return
+			}
+			for _, name := range []string{"lan0", "lan1", "tt1"} {
+				iface, err := net.InterfaceByName(name)
+				if err == nil {
+					err = netlink.SetUp(iface.Index)
+				}
+				if err != nil {
+					t.Errorf("SetUp(%s): %v", name, err)
+					return
+				}
+			}
+			if _, err := configure(t.Context(), tools{}, "tt0", cfg, defaultRun); err != nil {
+				t.Errorf("configure = %v", err)
+				return
+			}
+			tt, err := net.InterfaceByName("tt0")
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			wantLAN := lan.Index
+			if strict {
+				wantLAN = tt.Index
+			}
+			for dst, want := range map[string]int{"10.1.2.3": wantLAN, "10.2.3.4": tt.Index} {
+				r, err := netlink.RouteGet(netip.MustParseAddr(dst))
+				if err != nil || r.Index != want {
+					t.Errorf("StrictRoutes %t: route to %s leaves through index %d (%v), want %d (tt0 %d, lan0 %d)", strict, dst, r.Index, err, want, tt.Index, lan.Index)
+				}
+			}
+			if err := unconfigure(cfg, tt.Index); err != nil {
+				t.Errorf("unconfigure = %v", err)
+			}
+			for _, r := range []netlink.Rule{
+				{Priority: 32761, Table: unix.RT_TABLE_MAIN, SuppressPrefixlen: 0},
+				{Priority: 32762, Src: netip.MustParsePrefix("0.0.0.0/32"), Table: defaultTable, SuppressPrefixlen: -1},
+			} {
+				if ttRulePresent(t, r) {
+					t.Errorf("StrictRoutes %t: rule %+v left after unconfigure", strict, r)
+				}
+			}
+		})
+		if err != nil {
+			t.Skipf("unshare(CLONE_NEWNET): %v", err)
 		}
 	}
 }

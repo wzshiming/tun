@@ -10,9 +10,13 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/wzshiming/netflow/netset"
+	"github.com/wzshiming/tun"
 )
 
 // testRunMainEnv set to 1 makes the test binary run main instead of the tests.
@@ -101,7 +105,7 @@ func TestMainHelpListsTheDNSFlag(t *testing.T) {
 	if code != 0 {
 		t.Errorf("main -h exited %d, want 0", code)
 	}
-	for _, name := range []string{"-addr", "-mtu", "-bypass", "-include", "-name", "-dns"} {
+	for _, name := range []string{"-addr", "-mtu", "-route", "-exclude", "-name", "-dns"} {
 		if !strings.Contains(stderr, "\n  "+name+" ") {
 			t.Errorf("main -h printed %q, want it to list %s", stderr, name)
 		}
@@ -130,23 +134,84 @@ func TestReadyAddrsAreNextToTheDeviceAddresses(t *testing.T) {
 	}
 }
 
-func TestMainAcceptsTheBypassAndIncludeFlags(t *testing.T) {
+func TestMainAcceptsTheRouteAndExcludeFlags(t *testing.T) {
 	for _, args := range [][]string{
-		{"-bypass=default", "-bypass=10.0.0.0/8,192.168.0.0/16"},
-		{"-bypass="},
-		{"-include="},
-		{"-include=default,64:ff9b:2::/48"},
-		{"-bypass=10.0.0.1,fd00::1"},
+		{"-route=default"},
+		{"-route=default,2001:db8::/32"},
+		{"-route=10.0.0.0/8,2001:db8::/32", "-route=1.1.1.1"},
+		{"-route="},
+		{"-exclude=default", "-exclude=10.0.0.0/8,192.168.0.0/16"},
+		{"-exclude="},
+		{"-exclude=10.0.0.1,fd00::1"},
 	} {
 		if code, stderr := testRunMain(t, args...); code != testStopExitCode {
 			t.Errorf("main %q exited %d with stderr %q, want the flags accepted", args, code, stderr)
 		}
 	}
-	for _, flag := range []string{"-bypass", "-include"} {
+	for _, flag := range []string{"-route", "-exclude"} {
 		if code, _ := testRunMain(t, flag+"=10.0.0.0/33"); code == testStopExitCode {
 			t.Errorf("main %s=10.0.0.0/33 parsed up to %s, want the invalid prefix rejected", flag, testStopFlag)
 		}
 	}
+	if code, _ := testRunMain(t, "-include=64:ff9b::/96"); code == testStopExitCode {
+		t.Errorf("main -include parsed up to %s, want the flag unknown", testStopFlag)
+	}
+}
+
+func TestMainHelpDescribesTheRouteAndExcludeDefaults(t *testing.T) {
+	_, stderr := testRunMainUnchecked(t, "-h")
+	for _, want := range []string{"(default each family of -addr)", "(default the blocks no route reaches"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("help lacks %q:\n%s", want, stderr)
+		}
+	}
+}
+
+func TestCaptureRoutes(t *testing.T) {
+	both := ttPrefixes("198.18.0.1/30", "fd00:6a77:7761::1/64")
+	v4 := ttPrefixes("198.18.0.1/30")
+	for _, tc := range []struct {
+		name           string
+		addresses      []netip.Prefix
+		route, exclude []string
+		want           []netip.Prefix
+	}{
+		{"the defaults are those of tun", both, nil, nil, tun.DefaultRoutes(both).Prefixes()},
+		{"the defaults keep to the families of the addresses", v4, nil, nil, tun.DefaultRoutes(v4).Prefixes()},
+		{"-route=default keeps to the families of the addresses", v4, []string{"default"}, nil, tun.DefaultRoutes(v4).Prefixes()},
+		{"-route=default adds to the routes", v4, []string{"default,2001:db8::/32"}, []string{""}, ttPrefixes("0.0.0.0/0", "2001:db8::/32")},
+		{"no -exclude leaves each family whole", both, nil, []string{""}, ttPrefixes("0.0.0.0/0", "::/0")},
+		{"-route replaces the families", both, []string{"10.0.0.0/8,2001:db8::/32"}, nil, ttPrefixes("10.0.0.0/8", "2001:db8::/32")},
+		{"an empty -route captures nothing", both, []string{""}, nil, nil},
+		{"-exclude carves -route", v4, []string{"10.0.0.0/8"}, []string{"10.0.0.0/9"}, ttPrefixes("10.128.0.0/9")},
+		{"-exclude=default captures NAT64", both, nil, []string{"default"}, tun.DefaultRoutes(both).Prefixes()},
+		{"-exclude can take NAT64 too", both, nil, []string{"default,64:ff9b::/96,64:ff9b:1::/48"}, tun.DefaultRoutes(both).Difference(netset.PrefixesOf(ttPrefixes("64:ff9b::/96", "64:ff9b:1::/48")...)).Prefixes()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			routes, excluded := newRouteFlags()
+			for _, v := range tc.route {
+				if err := routes.Set(v); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, v := range tc.exclude {
+				if err := excluded.Set(v); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := captureRoutes(tc.addresses, routes.get(), excluded.get()); !slices.Equal(got, tc.want) {
+				t.Errorf("captureRoutes = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func ttPrefixes(s ...string) []netip.Prefix {
+	ps := make([]netip.Prefix, len(s))
+	for i, p := range s {
+		ps[i] = netip.MustParsePrefix(p)
+	}
+	return ps
 }
 
 func TestMainAcceptsTheQueueFlags(t *testing.T) {
@@ -161,8 +226,8 @@ func TestMainAcceptsTheQueueFlags(t *testing.T) {
 	}
 }
 
-func TestMainHasTheTableAndRulePriorityFlagsOnLinuxAlone(t *testing.T) {
-	for _, arg := range []string{"-table=100", "-rule-priority=1000"} {
+func TestMainHasTheLinuxFlagsOnLinuxAlone(t *testing.T) {
+	for _, arg := range []string{"-table=100", "-rule-priority=1000", "-strict-routes"} {
 		code, stderr := testRunMain(t, arg)
 		if runtime.GOOS == "linux" && code != testStopExitCode {
 			t.Errorf("main %s exited %d with stderr %q, want the flag accepted", arg, code, stderr)

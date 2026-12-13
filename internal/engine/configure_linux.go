@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 
 	"golang.org/x/sys/unix"
 
@@ -26,10 +27,10 @@ const (
 )
 
 // captureTable returns the table that holds the capture routes of cfg.
-func (cfg Config) captureTable() int { return cmp.Or(cfg.Table, defaultTable) }
+func (cfg Config) captureTable() int { return cmp.Or(cfg.Linux.Table, defaultTable) }
 
 // suppressPriority returns the priority of the rule of cfg that lets main's narrower routes decide first.
-func (cfg Config) suppressPriority() int { return cmp.Or(cfg.RulePriority, defaultRulePriority) }
+func (cfg Config) suppressPriority() int { return cmp.Or(cfg.Linux.RulePriority, defaultRulePriority) }
 
 // capturePriority returns the priority of the rules of cfg that send traffic to its capture table.
 func (cfg Config) capturePriority() int { return cfg.suppressPriority() + 1 }
@@ -50,14 +51,22 @@ func steps(_ tools, name string, cfg Config) ([]step, error) {
 		add(true, "addr", "add", a6.String(), "dev", name)
 	}
 	add(false, "link", "set", "dev", name, "up")
-	table := strconv.Itoa(cfg.captureTable())
 	for _, p := range installRoutes(cfg) {
-		add(!p.Addr().Is4(), "route", "add", p.String(), "dev", name, "table", table)
+		add(p.Addr().Is6(), routeArgv(tools{}, name, cfg, true, p)...)
 	}
 	for _, r := range policyRules(cfg) {
 		add(r.v6, slices.Concat([]string{r.argv[0], "rule", "add"}, r.argv[1:])...)
 	}
 	return ss, nil
+}
+
+// routeArgv returns the step that adds, or deletes, the capture route p.
+func routeArgv(_ tools, name string, cfg Config, add bool, p netip.Prefix) []string {
+	verb := "del"
+	if add {
+		verb = "add"
+	}
+	return []string{"route", verb, p.String(), "dev", name, "table", strconv.Itoa(cfg.captureTable())}
 }
 
 // policyRule is a rule of policyRules, as ip(8) takes it after "rule add" with the family flag first.
@@ -69,7 +78,7 @@ type policyRule struct {
 }
 
 // policyRules returns, for each family with an address, the rules that send what the TUN captures to its capture table:
-// lookups no route of main's narrower than a default decides go there if they are a socket's without a source address yet,
+// lookups no route of main's narrower than a default decides, or with StrictRoutes every lookup, go there if they are a socket's without a source address yet,
 // one's whose source is the TUN's address, or of a packet this host forwards; any other, that of a socket bound to another interface's address included, stays with main.
 // An IPv6 rule from an address also takes a lookup without a source when the route found would give the socket that address, so it stands for the IPv4 rule from 0.0.0.0/32 too.
 func policyRules(cfg Config) []policyRule {
@@ -87,7 +96,9 @@ func policyRules(cfg Config) []policyRule {
 		add := func(shared bool, argv ...string) {
 			rules = append(rules, policyRule{v6: v6, shared: shared, argv: append([]string{family}, argv...)})
 		}
-		add(true, "pref", suppress, "table", "main", "suppress_prefixlength", "0")
+		if !cfg.Linux.StrictRoutes {
+			add(true, "pref", suppress, "table", "main", "suppress_prefixlength", "0")
+		}
 		if !v6 {
 			add(true, "pref", capture, "from", "0.0.0.0/32", "table", table)
 		}
@@ -157,14 +168,16 @@ func defaultRun(_ context.Context, argv []string) error {
 	var op, arg, name string
 	table := unix.RT_TABLE_MAIN
 	switch {
-	case len(argv) == 5 && argv[0] == "addr" && argv[1] == "add" && argv[3] == "dev":
-		op, arg, name = "addr", argv[2], argv[4]
-	case len(argv) == 7 && argv[0] == "route" && argv[1] == "add" && argv[3] == "dev" && argv[5] == "table":
+	case len(argv) == 5 && argv[0] == "addr" && (argv[1] == "add" || argv[1] == "del") && argv[3] == "dev":
+		op, arg, name = "addr "+argv[1], argv[2], argv[4]
+	case len(argv) == 6 && argv[0] == "link" && argv[1] == "set" && argv[2] == "dev" && argv[4] == "mtu":
+		op, arg, name = "mtu", argv[5], argv[3]
+	case len(argv) == 7 && argv[0] == "route" && (argv[1] == "add" || argv[1] == "del") && argv[3] == "dev" && argv[5] == "table":
 		n, err := strconv.Atoi(argv[6])
 		if err != nil {
 			return fmt.Errorf("tun: step %q: %w", argv, err)
 		}
-		op, arg, name, table = "route", argv[2], argv[4], n
+		op, arg, name, table = "route "+argv[1], argv[2], argv[4], n
 	case len(argv) == 5 && argv[0] == "link" && argv[1] == "set" && argv[2] == "dev" && argv[4] == "up":
 		op, name = "up", argv[3]
 	default:
@@ -174,26 +187,84 @@ func defaultRun(_ context.Context, argv []string) error {
 	if err != nil {
 		return err
 	}
-	if op == "up" {
+	switch op {
+	case "up":
 		return netlink.SetUp(iface.Index)
+	case "mtu":
+		mtu, err := strconv.Atoi(arg)
+		if err != nil {
+			return fmt.Errorf("tun: step %q: %w", argv, err)
+		}
+		return netlink.SetMTU(iface.Index, mtu)
 	}
 	p, err := netip.ParsePrefix(arg)
 	if err != nil {
 		return err
 	}
-	if op == "addr" {
-		return netlink.AddAddress(iface.Index, p)
+	switch op {
+	case "addr add":
+		// An address the TUN holds already is added.
+		if err := netlink.AddAddress(iface.Index, p); err != nil && !errors.Is(err, unix.EEXIST) {
+			return err
+		}
+		return nil
+	case "addr del":
+		return netlink.DeleteAddress(iface.Index, p)
+	case "route del":
+		return netlink.DeleteRoute(iface.Index, p, table)
 	}
 	return netlink.AddRoute(iface.Index, p, table)
 }
 
+// liveOpsOf returns the steps, carried out with run, that change the configuration of the TUN name, of interface index, opened as base.
+func liveOpsOf(t tools, name string, index int, base Config, run runFunc) liveOps {
+	return liveOps{
+		setMTU: func(ctx context.Context, mtu int, _ Config) error {
+			return run(ctx, []string{"link", "set", "dev", name, "mtu", strconv.Itoa(mtu)})
+		},
+		address: func(ctx context.Context, add bool, p netip.Prefix, _ Config) error {
+			verb := "del"
+			if add {
+				verb = "add"
+			}
+			return run(ctx, []string{"addr", verb, p.String(), "dev", name})
+		},
+		route: func(ctx context.Context, add bool, p netip.Prefix) error {
+			return run(ctx, routeArgv(t, name, base, add, p))
+		},
+		addRules: func(from, to Config) []liveStep {
+			var ss []liveStep
+			for _, r := range rulesLess(policyRules(to), policyRules(from)) {
+				argv := slices.Concat([]string{r.argv[0], "rule", "add"}, r.argv[1:])
+				ss = append(ss, liveStep{what: strings.Join(argv, " "), v6: r.v6, do: func(ctx context.Context) error { return run(ctx, argv) }})
+			}
+			return ss
+		},
+		dropRules: func(from, to Config) error {
+			return deleteRules(from, rulesLess(policyRules(from), policyRules(to)), index)
+		},
+	}
+}
+
+// rulesLess returns the rules of rules that less lacks.
+func rulesLess(rules, less []policyRule) []policyRule {
+	return slices.DeleteFunc(rules, func(r policyRule) bool {
+		return slices.ContainsFunc(less, func(l policyRule) bool { return slices.Equal(l.argv, r.argv) })
+	})
+}
+
 // follow has nothing to follow on linux: no rule or route names an interface other than the TUN, so a change of network leaves them right.
-func follow(tools, string, Config, runFunc) (stop func()) { return func() {} }
+func follow(tools, string, func() bool, runFunc) (stop func()) { return func() {} }
 
 // unconfigure removes the rules of cfg, the configuration of the TUN of that interface index, that no other TUN uses:
 // the one from its address unless another interface holds that address, and the shared ones of a family once its capture table holds no other interface's route of it.
 // The TUN itself may still be there, about to go, and a rule that is not there is no failure.
 func unconfigure(cfg Config, index int) error {
+	return deleteRules(cfg, policyRules(cfg), index)
+}
+
+// deleteRules deletes rules, of policyRules(cfg), as unconfigure does.
+func deleteRules(cfg Config, rules []policyRule, index int) error {
 	held := map[netip.Addr]bool{}
 	if ifaces, err := net.Interfaces(); err == nil {
 		for _, iface := range ifaces {
@@ -209,7 +280,6 @@ func unconfigure(cfg Config, index int) error {
 		}
 	}
 	var errs []error
-	rules := policyRules(cfg)
 	inUse := map[bool]bool{}
 	for _, rule := range rules {
 		v6 := rule.v6

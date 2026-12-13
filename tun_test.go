@@ -1,35 +1,140 @@
 package tun
 
 import (
+	"encoding/json"
+	"errors"
 	"net/netip"
+	"os"
 	"slices"
+	"strings"
 	"testing"
 
-	"github.com/wzshiming/tun/internal/unrouted"
+	wgtun "golang.zx2c4.com/wireguard/tun"
 
+	"github.com/wzshiming/netflow/netset"
 	"github.com/wzshiming/tun/internal/engine"
+	"github.com/wzshiming/tun/internal/unrouted"
 )
 
-// TestDefaultConfigIsValid checks that DefaultConfig opens as it is, that it leaves only the blocks of unrouted.Prefixes to the existing routes, private networks captured,
+// TestDefaultConfigIsValid checks that DefaultConfig opens as it is, that it leaves only the destinations of DefaultExclude to the existing routes, private networks captured,
 // and that it captures the NAT64 prefix within them.
 func TestDefaultConfigIsValid(t *testing.T) {
 	cfg := DefaultConfig()
-	if err := engine.Validate(engine.Config(cfg)); err != nil {
+	if err := Validate(cfg); err != nil {
 		t.Fatalf("Validate(DefaultConfig()) = %v", err)
 	}
-	if !slices.Equal(cfg.Bypass, unrouted.Prefixes()) || !slices.Equal(cfg.Include, unrouted.NAT64()) {
-		t.Errorf("DefaultConfig() bypasses %v and includes %v, want unrouted.Prefixes and unrouted.NAT64", cfg.Bypass, cfg.Include)
+	if want := DefaultRoutes(cfg.Addresses).Prefixes(); !slices.Equal(cfg.Routes, want) {
+		t.Errorf("DefaultConfig().Routes = %v, want DefaultRoutes of its addresses, %v", cfg.Routes, want)
 	}
 	private := netip.MustParseAddr("10.1.2.3")
-	if !slices.ContainsFunc(CaptureRoutes(cfg), func(p netip.Prefix) bool { return p.Contains(private) }) {
+	if !engine.CaptureRoutes(engineConfig(cfg)).Contains(private) {
 		t.Errorf("CaptureRoutes(DefaultConfig()) leaves %v, a private address the default route would take, uncaptured", private)
 	}
 	loopback := netip.MustParseAddr("127.0.0.1")
-	if slices.ContainsFunc(CaptureRoutes(cfg), func(p netip.Prefix) bool { return p.Contains(loopback) }) {
+	if engine.CaptureRoutes(engineConfig(cfg)).Contains(loopback) {
 		t.Errorf("CaptureRoutes(DefaultConfig()) captures %v", loopback)
 	}
 	nat64 := netip.MustParseAddr("64:ff9b::c000:201")
-	if !slices.ContainsFunc(CaptureRoutes(cfg), func(p netip.Prefix) bool { return p.Contains(nat64) }) {
+	if !engine.CaptureRoutes(engineConfig(cfg)).Contains(nat64) {
 		t.Errorf("CaptureRoutes(DefaultConfig()) leaves %v, an IPv4 host behind NAT64, uncaptured", nat64)
+	}
+}
+
+// DefaultRoutes keeps to the families of the addresses, so that a Config of one family with them is valid.
+func TestDefaultRoutesKeepToTheFamiliesOfTheAddresses(t *testing.T) {
+	for _, address := range []string{"198.18.0.1/30", "fd00:6a77:7761::1/64"} {
+		cfg := DefaultConfig()
+		cfg.Addresses = []netip.Prefix{netip.MustParsePrefix(address)}
+		cfg.Routes = DefaultRoutes(cfg.Addresses).Prefixes()
+		if err := Validate(cfg); err != nil {
+			t.Errorf("Validate of %v with its DefaultRoutes = %v", address, err)
+		}
+	}
+}
+
+// DefaultExclude is the blocks no route reaches less NAT64, merged.
+func TestDefaultExcludeIsTheUnroutedBlocksLessNAT64(t *testing.T) {
+	exclude := DefaultExclude()
+	if want := netset.PrefixesOf(unrouted.Prefixes()...).Difference(netset.PrefixesOf(unrouted.NAT64()...)); !exclude.Equal(want) {
+		t.Errorf("DefaultExclude() = %v, want %v", exclude, want)
+	}
+	for _, s := range []string{"127.0.0.1", "169.254.1.1", "224.0.0.1", "::1", "fe80::1", "ff02::1"} {
+		a := netip.MustParseAddr(s)
+		if !exclude.Contains(a) {
+			t.Errorf("DefaultExclude() leaves out %v", a)
+		}
+	}
+	for _, s := range []string{"64:ff9b::1", "64:ff9b:1::1"} {
+		a := netip.MustParseAddr(s)
+		if exclude.Contains(a) {
+			t.Errorf("DefaultExclude() holds %v, a NAT64 address", a)
+		}
+	}
+}
+
+func TestValidateRejectsARouteOfAFamilyWithoutAnAddress(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Addresses = cfg.Addresses[:1]
+	if err := Validate(cfg); err == nil {
+		t.Errorf("Validate of IPv4 addresses with IPv6 routes = nil, want an error")
+	}
+}
+
+// engineConfig carries every field of Config: a Config with each set marshals to the JSON of what it returns.
+func TestEngineConfigCarriesEveryField(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Linux = LinuxConfig{Table: 100, RulePriority: 1000, StrictRoutes: true}
+	cfg.Windows = WindowsConfig{RingCapacity: 0x20000, GUID: "6ba7b810-9dad-11d1-80b4-00c04fd430c8"}
+	want, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := json.Marshal(engineConfig(cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(want) {
+		t.Errorf("engineConfig marshals to\n%s\nwant the Config's\n%s", got, want)
+	}
+	for _, field := range []string{`"table"`, `"rulePriority"`, `"strictRoutes"`, `"ringCapacity"`, `"guid"`, `"routes"`} {
+		if !strings.Contains(string(want), field) {
+			t.Errorf("the Config marshals without %s: %s", field, want)
+		}
+	}
+}
+
+// ttFailingDevice is a TUN that Open did not make: its Read fails at once.
+type ttFailingDevice struct{ closed chan struct{} }
+
+func (d *ttFailingDevice) File() *os.File                          { return nil }
+func (d *ttFailingDevice) Read([][]byte, []int, int) (int, error)  { return 0, errors.New("no packets") }
+func (d *ttFailingDevice) Write(bufs [][]byte, _ int) (int, error) { return len(bufs), nil }
+func (d *ttFailingDevice) MTU() (int, error)                       { return 1500, nil }
+func (d *ttFailingDevice) Name() (string, error)                   { return "tt0", nil }
+func (d *ttFailingDevice) Events() <-chan wgtun.Event              { return nil }
+func (d *ttFailingDevice) BatchSize() int                          { return 1 }
+func (d *ttFailingDevice) Close() error                            { close(d.closed); return nil }
+
+// Serve takes a TUN of wireguard-go that Open did not make, returns once reading it fails, and closes it.
+func TestServeTakesAnyTUN(t *testing.T) {
+	d := &ttFailingDevice{closed: make(chan struct{})}
+	if err := Serve(t.Context(), d, nil, Options{}); err == nil {
+		t.Error("Serve of a device whose Read fails = nil, want the error")
+	}
+	select {
+	case <-d.closed:
+	default:
+		t.Error("Serve returned without closing the device")
+	}
+}
+
+func TestFromEngineConfigInvertsEngineConfig(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Linux = LinuxConfig{Table: 100, RulePriority: 1000, StrictRoutes: true}
+	cfg.Windows = WindowsConfig{RingCapacity: 0x20000, GUID: "6ba7b810-9dad-11d1-80b4-00c04fd430c8"}
+	want, _ := json.Marshal(cfg)
+	got, _ := json.Marshal(fromEngineConfig(engineConfig(cfg)))
+	if string(got) != string(want) {
+		t.Errorf("fromEngineConfig(engineConfig(cfg)) marshals to\n%s\nwant\n%s", got, want)
 	}
 }

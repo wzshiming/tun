@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	wgtun "golang.zx2c4.com/wireguard/tun"
@@ -94,7 +95,16 @@ func Serve(ctx context.Context, dev wgtun.Device, handler netflow.Handler, opts 
 	// The event goroutines of a native device block once its Events buffer is full.
 	stopEvents := make(chan struct{})
 	var drain sync.WaitGroup
-	drain.Go(func() { drainEvents(dev.Events(), stopEvents) })
+	// The link MTU follows the device's, unless opts sets it; ep is there once the stack is.
+	var link atomic.Pointer[channel.Endpoint]
+	followMTU := func() {
+		if ep := link.Load(); ep != nil && opts.MTU == 0 {
+			if mtu, err := dev.MTU(); err == nil && mtu > 0 {
+				ep.SetMTU(uint32(mtu))
+			}
+		}
+	}
+	drain.Go(func() { drainEvents(dev.Events(), stopEvents, followMTU) })
 	defer drain.Wait()
 	defer close(stopEvents)
 
@@ -116,6 +126,9 @@ func Serve(ctx context.Context, dev wgtun.Device, handler netflow.Handler, opts 
 		dev.Close()
 		return err
 	}
+	link.Store(ep)
+	// An update of the MTU between newStack reading it and now went by.
+	followMTU()
 
 	readErr := make(chan error, 1)
 	var pumps sync.WaitGroup

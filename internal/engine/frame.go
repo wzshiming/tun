@@ -14,7 +14,9 @@ import (
 type reply struct {
 	Name     string   `json:"name"`
 	Warnings []string `json:"warnings,omitempty"`
-	Error    string   `json:"error,omitempty"`
+	// Held is what the TUN holds of its configuration.
+	Held  *held  `json:"held,omitempty"`
+	Error string `json:"error,omitempty"`
 }
 
 // openRequested opens the TUN conn requests, or replies with the error and returns nil.

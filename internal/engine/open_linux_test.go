@@ -6,12 +6,14 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"slices"
 	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/wzshiming/elevate"
+	"github.com/wzshiming/netflow/netset"
 
 	"github.com/wzshiming/tun/internal/hook"
 	"github.com/wzshiming/tun/internal/netlink"
@@ -63,7 +65,7 @@ func helperChild(t *testing.T) {
 		return proc, nil
 	}
 
-	cfg := Config{Addresses: ttPrefixes("198.18.0.1/30"), MTU: 1500, Bypass: ttPrefixes("10.0.0.0/8")}
+	cfg := Config{Addresses: ttPrefixes("198.18.0.1/30"), MTU: 1500, Routes: netset.PrefixesOf(ttPrefixes("0.0.0.0/0")...).Difference(netset.PrefixesOf(ttPrefixes("10.0.0.0/8")...)).Prefixes()}
 	dev, err := OpenElevated(t.Context(), cfg, ttStart)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -77,6 +79,44 @@ func helperChild(t *testing.T) {
 		t.Fatalf("helper exited with %d while the TUN is open, want it to stay", code)
 	case <-time.After(200 * time.Millisecond):
 	}
+
+	// The helper reconfigures the TUN it holds: 8.8.8.8 leaves it, 10.1.1.1 comes in, and its address and MTU change.
+	iface, _ := net.InterfaceByName(dev.Interface)
+	via := func(addr string) bool {
+		r, err := netlink.RouteGet(netip.MustParseAddr(addr))
+		return err == nil && r.Index == iface.Index
+	}
+	if !via("8.8.8.8") || via("10.1.1.1") {
+		t.Fatalf("before Reconfigure: 8.8.8.8 via the TUN %v, 10.1.1.1 %v; want true, false", via("8.8.8.8"), via("10.1.1.1"))
+	}
+	to := Config{Addresses: ttPrefixes("198.18.0.5/30"), MTU: 1400, Routes: ttPrefixes("10.1.0.0/16")}
+	if w, err := dev.Reconfigure(t.Context(), to); err != nil || len(w) != 0 {
+		t.Fatalf("Reconfigure = %q, %v", w, err)
+	}
+	if via("8.8.8.8") || !via("10.1.1.1") {
+		t.Errorf("after Reconfigure: 8.8.8.8 via the TUN %v, 10.1.1.1 %v; want false, true", via("8.8.8.8"), via("10.1.1.1"))
+	}
+	if got, want := dev.Routes().Prefixes(), ttPrefixes("10.1.0.0/16"); !slices.Equal(got, want) {
+		t.Errorf("Routes = %v, want %v", got, want)
+	}
+	iface, _ = net.InterfaceByName(dev.Interface)
+	addrs, _ := iface.Addrs()
+	if iface.MTU != 1400 || len(addrs) != 1 || addrs[0].String() != "198.18.0.5/30" {
+		t.Errorf("after Reconfigure: MTU %d, addresses %v; want 1400, [198.18.0.5/30]", iface.MTU, addrs)
+	}
+	if mtu, _ := dev.MTU(); mtu != 1400 {
+		t.Errorf("device MTU = %d, want 1400", mtu)
+	}
+	ttCheckRules(t, "reconfigured", to, true, true)
+	// The rule from the old address went with it.
+	old := cfg
+	old.Routes = nil
+	for _, rule := range policyRules(old) {
+		if r, _ := parseRule(rule.argv); !rule.shared && ttRulePresent(t, r) {
+			t.Errorf("rule %q of the old address still there", rule.argv)
+		}
+	}
+	cfg = to
 
 	if err := dev.Close(); err != nil {
 		t.Errorf("Close: %v", err)

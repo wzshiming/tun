@@ -65,7 +65,7 @@ func Helper(args []string, dial privileged.Dial) int {
 			fmt.Fprintln(os.Stderr, "tun-helper: close:", err)
 		}
 	}()
-	if err := frame.WriteFile(conn, reply{Name: dev.Interface, Warnings: dev.Warnings}, dev.File()); err != nil {
+	if err := frame.WriteFile(conn, reply{Name: dev.Interface, Warnings: dev.Warnings, Held: dev.heldReply()}, dev.File()); err != nil {
 		fmt.Fprintln(os.Stderr, "tun-helper: send reply:", err)
 		return 1
 	}
@@ -75,8 +75,25 @@ func Helper(args []string, dial privileged.Dial) int {
 		for range dev.Events() {
 		}
 	}()
-	io.Copy(io.Discard, conn)
-	return 0
+	return serveReconfigure(conn, dev)
+}
+
+// serveReconfigure answers the reconfigureRequests of conn on dev until the parent closes it, and returns the helper's exit code.
+func serveReconfigure(conn net.Conn, dev *Device) int {
+	for {
+		var req reconfigureRequest
+		if err := frame.Read(conn, &req); err != nil {
+			if errors.Is(err, io.EOF) {
+				return 0
+			}
+			fmt.Fprintln(os.Stderr, "tun-helper: read request:", err)
+			return 1
+		}
+		if err := frame.Write(conn, answerReconfigure(dev, req)); err != nil {
+			fmt.Fprintln(os.Stderr, "tun-helper: send reply:", err)
+			return 1
+		}
+	}
 }
 
 // cleanRequested removes what the TUN of the Config conn requests left behind, replies with the outcome and returns the helper's exit code.

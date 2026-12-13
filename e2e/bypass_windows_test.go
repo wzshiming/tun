@@ -12,6 +12,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/wzshiming/netflow/defaultroute"
+	"github.com/wzshiming/netflow/netset"
 	"github.com/wzshiming/tun/bypass"
 )
 
@@ -44,7 +45,7 @@ func ttUnicastIf(t *testing.T, network, address string, prefix netip.Prefix, lev
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	// Connecting a UDP socket only records the peer; no packet leaves the host.
-	conn, err := bypass.NewDialer([]netip.Prefix{prefix}).DialContext(ctx, network, address)
+	conn, err := bypass.NewDialer(func() netset.Prefixes { return netset.PrefixesOf(prefix) }).DialContext(ctx, network, address)
 	if err != nil {
 		t.Fatalf("DialContext(%s, %s) error = %v", network, address, err)
 	}
@@ -57,7 +58,7 @@ func ttListenUnicastIf(t *testing.T, network string, level, opt int) uint32 {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	conn, err := bypass.NewListenConfig(ttCaptureLab).ListenPacket(ctx, network, ":0")
+	conn, err := bypass.NewListenConfig(ttCaptureLabFunc).ListenPacket(ctx, network, ":0")
 	if err != nil {
 		t.Fatalf("ListenPacket(%s, :0) error = %v", network, err)
 	}
