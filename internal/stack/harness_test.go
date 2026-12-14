@@ -35,6 +35,8 @@ const (
 var (
 	testClient4 = netip.MustParseAddr("10.0.0.2")
 	testClient6 = netip.MustParseAddr("fd00::2")
+	// testAddresses are the device's addresses of StackMixed: the client's, as a system's own sockets take those of the TUN.
+	testAddresses = []netip.Prefix{netip.PrefixFrom(testClient4, 24), netip.PrefixFrom(testClient6, 64)}
 )
 
 // fakeDevice is the tun.Device handed to Serve, wired back-to-back to a netstack client device.
@@ -222,6 +224,19 @@ func (d *fakeDevice) feedEvents(n int) (received *atomic.Int32, all <-chan struc
 
 func (d *fakeDevice) closedByServe() bool { return d.closeCalls.Load() > 0 }
 
+// testSystemListen returns the listen of StackMixed's system, which the client stack stands for; a test may swap it.
+var testSystemListen = func(client *netstack.Net) func(netip.AddrPort) (net.Listener, error) {
+	return func(addr netip.AddrPort) (net.Listener, error) { return client.ListenTCPAddrPort(addr) }
+}
+
+// testWrite returns the write of the pumps that writes to dev.
+func testWrite(dev tun.Device) func([][]byte) error {
+	return func(bufs [][]byte) error {
+		_, err := dev.Write(bufs, offset)
+		return err
+	}
+}
+
 // testEnv is one running Serve whose device is wired to a netstack client.
 type testEnv struct {
 	dev    *fakeDevice
@@ -279,6 +294,20 @@ func testServeWith(t testing.TB, opts Options, handler netflow.Handler) *testEnv
 			}
 		}
 	}()
+
+	if opts.Stack == "" {
+		// STACK_TEST_STACK runs the tests that take the default with another stack.
+		opts.Stack = Stack(os.Getenv("STACK_TEST_STACK"))
+	}
+	if opts.Stack == StackMixed {
+		// The client stack stands for the system: its address is the device's, and it listens for the TCP Serve hands it.
+		if opts.Addresses == nil {
+			opts.Addresses = testAddresses
+		}
+		prev := listenSystemTCP
+		listenSystemTCP = testSystemListen(client)
+		t.Cleanup(func() { listenSystemTCP = prev })
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	alive, stop := context.WithCancel(context.Background())

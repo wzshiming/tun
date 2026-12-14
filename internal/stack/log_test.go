@@ -147,7 +147,7 @@ func TestLoggerReportsOnceTheDeviceWritesThatFailInARow(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		writePackets(ctx, dev, ep, Options{Logger: logged.logger()}.logf)
+		writePackets(ctx, dev, ep, testWrite(dev), Options{Logger: logged.logger()}.logf)
 	}()
 	defer func() {
 		cancel()
@@ -212,7 +212,7 @@ func TestLoggerSaysNothingOfAWriteThatFailsOnceServeIsStopping(t *testing.T) {
 	// The context that ends once the packet is being written is how Serve stops: it closes the device under the write.
 	ctx, cancel := context.WithCancel(context.Background())
 	stopping := &cancelOnWrite{writeFailDevice: dev, cancel: cancel}
-	writePackets(ctx, stopping, ep, Options{Logger: logged.logger()}.logf)
+	writePackets(ctx, stopping, ep, testWrite(stopping), Options{Logger: logged.logger()}.logf)
 	if lines := logged.lines(); len(lines) != 0 {
 		t.Fatalf("log of a device write that failed as Serve stopped = %q, want nothing", lines)
 	}

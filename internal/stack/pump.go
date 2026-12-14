@@ -15,16 +15,38 @@ import (
 // offset is the headroom kept in front of every packet, enough for the virtio-net header of Linux TUN offloads.
 const offset = 16
 
-func readPackets(dev wgtun.Device, ep *channel.Endpoint) error {
+// readPackets hands the packets of dev to the stack, but for those sys, unless nil, takes: it writes those it rewrites back to dev with write, in batches.
+// A write that fails loses its batch, which logf reports once for the failures in a row.
+func readPackets(dev wgtun.Device, ep *channel.Endpoint, sys *systemTCP, write func([][]byte) error, logf func(format string, args ...any)) error {
 	bufs := make([][]byte, dev.BatchSize())
 	for i := range bufs {
 		bufs[i] = make([]byte, offset+65535)
 	}
 	sizes := make([]int, len(bufs))
+	out := make([][]byte, 0, len(bufs))
+	failing := false
 	for {
 		n, err := dev.Read(bufs, sizes, offset)
+		out = out[:0]
 		for i := range n {
-			injectPacket(ep, bufs[i][offset:offset+sizes[i]])
+			packet := bufs[i][offset : offset+sizes[i]]
+			if sys != nil {
+				switch sys.route(packet) {
+				case toDevice:
+					out = append(out, bufs[i][:offset+sizes[i]])
+					continue
+				case dropped:
+					continue
+				}
+			}
+			injectPacket(ep, packet)
+		}
+		if len(out) > 0 {
+			werr := write(out)
+			if werr != nil && !failing {
+				logf("failed to write %d packets of the system's TCP to the device, which are lost: %v", len(out), werr)
+			}
+			failing = werr != nil
 		}
 		// ErrTooManySegments comes with the segments that fit; only the rest of the GSO packet is lost.
 		if err != nil && !errors.Is(err, wgtun.ErrTooManySegments) {
@@ -52,7 +74,7 @@ func injectPacket(ep *channel.Endpoint, packet []byte) {
 // A packet takes at most the link MTU, which the stack never exceeds, but a buffer has room for 65535 bytes past offset:
 // a Linux TUN with offloads coalesces the segments of a flow in a batch into the first one's buffer, which it can only grow within its capacity, and the MTU may grow.
 // A write that fails loses its batch, which logf reports once for the failures in a row, unless ctx ended, as the device is closed under the write then.
-func writePackets(ctx context.Context, dev wgtun.Device, ep *channel.Endpoint, logf func(format string, args ...any)) {
+func writePackets(ctx context.Context, dev wgtun.Device, ep *channel.Endpoint, write func([][]byte) error, logf func(format string, args ...any)) {
 	bufs := make([][]byte, dev.BatchSize())
 	for i := range bufs {
 		bufs[i] = make([]byte, offset+65535)
@@ -77,7 +99,7 @@ func writePackets(ctx context.Context, dev wgtun.Device, ep *channel.Endpoint, l
 			pkt = ep.Read()
 		}
 		if len(batch) > 0 {
-			_, err := dev.Write(batch, offset)
+			err := write(batch)
 			if err != nil && !failing && ctx.Err() == nil {
 				logf("failed to write %d packets to the device, which are lost: %v", len(batch), err)
 			}
