@@ -1,18 +1,22 @@
 package tun
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/netip"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	wgtun "golang.zx2c4.com/wireguard/tun"
 
+	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/netset"
 	"github.com/wzshiming/tun/internal/engine"
+	"github.com/wzshiming/tun/internal/stack"
 	"github.com/wzshiming/tun/internal/unrouted"
 )
 
@@ -136,5 +140,83 @@ func TestFromEngineConfigInvertsEngineConfig(t *testing.T) {
 	got, _ := json.Marshal(fromEngineConfig(engineConfig(cfg)))
 	if string(got) != string(want) {
 		t.Errorf("fromEngineConfig(engineConfig(cfg)) marshals to\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Serve refuses rules it cannot serve, and the rules of a device that Open did not make without a Direct, which would have nowhere to let their flows through; it closes the device all the same.
+func TestServeRefusesRulesItCannotServe(t *testing.T) {
+	tcp, err := ParseRule("tcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct := netflow.HandlerFunc(func(context.Context, netflow.Flow) {})
+	for _, test := range []struct {
+		name string
+		opts Options
+		want string
+	}{
+		{"no Direct", Options{Rules: []Rule{tcp}}, "Direct"},
+		{"never reached", Options{Rules: []Rule{tcp, tcp}, Direct: direct}, "never reached"},
+		{"unknown set", Options{Rules: []Rule{{Network: TCP, Sets: []string{"office"}}}, Direct: direct}, "office"},
+	} {
+		d := &ttFailingDevice{closed: make(chan struct{})}
+		err := Serve(t.Context(), d, nil, test.opts)
+		if err == nil || !strings.Contains(err.Error(), test.want) {
+			t.Errorf("%s: Serve = %v, want an error of %q", test.name, err, test.want)
+		}
+		select {
+		case <-d.closed:
+		default:
+			t.Errorf("%s: Serve returned without closing the device", test.name)
+		}
+	}
+}
+
+// Options carries every field of the Options of the stack, which Serve hands it.
+func TestOptionsCarryEveryFieldOfTheStack(t *testing.T) {
+	ours := reflect.TypeFor[Options]()
+	for f := range reflect.TypeFor[stack.Options]().Fields() {
+		o, ok := ours.FieldByName(f.Name)
+		if !ok || o.Type != f.Type {
+			t.Errorf("Options has no field %s of %s", f.Name, f.Type)
+		}
+	}
+}
+
+func TestOptionsDecide(t *testing.T) {
+	dst := Traffic{Network: UDP, Dst: netip.MustParseAddrPort("192.0.2.1:53")}
+	if got := (Options{}).Decide(dst); got != ActionCapture {
+		t.Errorf("Options without rules decide %v, want capture", got)
+	}
+	tcp, _ := ParseRule("tcp")
+	if got := (Options{Rules: []Rule{tcp}}).Decide(dst); got != ActionPass {
+		t.Errorf("Options of tcp decide %v for UDP, want pass", got)
+	}
+}
+
+func TestRuleRoutes(t *testing.T) {
+	addresses := []netip.Prefix{netip.MustParsePrefix("198.18.0.1/30")}
+	if got, want := RuleRoutes(addresses, nil, nil), DefaultRoutes(addresses); !got.Equal(want) {
+		t.Errorf("RuleRoutes without rules = %v, want DefaultRoutes %v", got, want)
+	}
+	var rules []Rule
+	for _, text := range []string{"pass->@reserved", "reject:quic", "tcp->[2001:db8::/32]:443", "udp->@local:53", "tcp"} {
+		r, err := ParseRule(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rules = append(rules, r)
+	}
+	got := RuleRoutes(addresses, rules, nil)
+	for _, addr := range []string{"1.1.1.1", "8.8.8.8"} {
+		if !got.Contains(netip.MustParseAddr(addr)) {
+			t.Errorf("RuleRoutes = %v, want %s routed", got, addr)
+		}
+	}
+	// The reserved blocks a rule lets through, the families without an address and the blocks no route reaches stay off the TUN.
+	for _, addr := range []string{"10.0.0.1", "192.168.1.1", "127.0.0.1", "2001:db8::1"} {
+		if got.Contains(netip.MustParseAddr(addr)) {
+			t.Errorf("RuleRoutes = %v, want %s left off the TUN", got, addr)
+		}
 	}
 }

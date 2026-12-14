@@ -4,7 +4,7 @@ go 1.27.3
 
 require (
 	github.com/wzshiming/elevate v0.0.0-20261212132807-6f1572b7a545
-	github.com/wzshiming/netflow v0.0.0-20261214093238-39f3cbaef698
+	github.com/wzshiming/netflow v0.0.0-20261214110611-089fd7216948
 	github.com/wzshiming/netflow/defaultroute v0.0.0-20261214083439-13d5704fccdb
 	github.com/wzshiming/netflow/netset v0.0.0-20261214073550-19e61a677941
 	github.com/wzshiming/wintun v0.0.0-20261106175824-f7950ee936b8
