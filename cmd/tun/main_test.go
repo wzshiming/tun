@@ -341,3 +341,43 @@ func TestCapturedAddrsKeepTheAddressesTheRulesCapture(t *testing.T) {
 		t.Errorf("capturedAddrs of tcp->::/0 = %v, want %v", got, addrs[1:])
 	}
 }
+
+func TestFlagRoutes(t *testing.T) {
+	addresses := ttPrefixes("198.18.0.1/30", "fd00:6a77:7761::1/64")
+	parse := func(texts ...string) []tun.Rule {
+		var rs []tun.Rule
+		for _, text := range texts {
+			r, err := tun.ParseRule(text)
+			if err != nil {
+				t.Fatalf("ParseRule(%q): %v", text, err)
+			}
+			rs = append(rs, r)
+		}
+		return rs
+	}
+	defaults := tun.DefaultRoutes(addresses)
+	for _, test := range []struct {
+		name  string
+		opts  tun.Options
+		flags []string
+		want  netset.Prefixes
+	}{
+		{"no rules", tun.Options{}, nil, defaults},
+		{"rules", tun.Options{Rules: parse("office=tcp->10.1.0.0/16", "udp->53")}, nil, defaults},
+		{"rules of their destinations", tun.Options{Rules: parse("office=tcp->10.1.0.0/16,2001:db8::/32")}, nil, netset.PrefixesOf(ttPrefixes("10.1.0.0/16", "2001:db8::/32")...)},
+		{"rules that let a block through", tun.Options{Rules: parse("pass->10.0.0.0/8", "tcp")}, nil, defaults.Difference(netset.PrefixesOf(ttPrefixes("10.0.0.0/8")...))},
+		{"rules with -route", tun.Options{Rules: parse("office=tcp->10.1.0.0/16")}, []string{"-route=1.0.0.0/8"}, netset.PrefixesOf(ttPrefixes("1.0.0.0/8")...)},
+		{"rules with -exclude", tun.Options{Rules: parse("office=tcp->10.1.0.0/16")}, []string{"-exclude=default"}, defaults},
+	} {
+		fs := flag.NewFlagSet("tun", flag.ContinueOnError)
+		routes, excluded := newRouteFlags()
+		fs.Var(routes, "route", "")
+		fs.Var(excluded, "exclude", "")
+		if err := fs.Parse(test.flags); err != nil {
+			t.Fatal(err)
+		}
+		if got := netset.PrefixesOf(flagRoutes(addresses, test.opts, routes, excluded)...); !got.Equal(test.want) {
+			t.Errorf("%s: flagRoutes = %v, want %v", test.name, got, test.want)
+		}
+	}
+}

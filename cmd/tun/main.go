@@ -70,7 +70,7 @@ func main() {
 	routes, excluded := newRouteFlags()
 	flag.Var(&addrs, "addr", fmt.Sprintf("TUN address in CIDR form, repeatable (default %s)", (&defaultAddrs).String()))
 	flag.IntVar(&cfg.MTU, "mtu", cfg.MTU, "TUN MTU")
-	flag.Var(routes, "route", "destination CIDRs or IPs routed into the TUN, comma-separated and repeatable; any given replace the default, which \"default\" names, and an empty value given alone leaves none")
+	flag.Var(routes, "route", "destination CIDRs or IPs routed into the TUN, comma-separated and repeatable; any given replace the default, which \"default\" names, and an empty value given alone leaves none; with -rule and without -route and -exclude, the routes are those of the rules")
 	flag.Var(excluded, "exclude", "destination CIDRs or IPs within -route left to the existing routes, comma-separated and repeatable; any given replace the defaults, which \"default\" names, and an empty value given alone leaves none")
 	flag.StringVar(&cfg.Name, "name", cfg.Name, "interface name (ignored on macOS)")
 	// The flags of what only one system configures are that system's alone.
@@ -94,6 +94,7 @@ func main() {
 		"The rules are evaluated in their order, the first rule that matches decides: a capture rule hands the flow to the handler, which relays it, mirrors its DNS and logs it, a pass rule relays it directly, a reject rule refuses it, "+
 		"and what no rule matches is relayed directly; a rule of a protocol or of domains has the flow read for -sniff-timeout before the rules decide. "+
 		"Without any, every flow is handed to the handler; ICMP always is. "+
+		"Without -route and -exclude, the rules route into the TUN what they may capture or reject, and leave to the system's routes the destinations a pass rule lets through whatever the traffic to them is, such as 'pass->@reserved', of the families of -addr but the blocks no route reaches. "+
 		"Such as -rule 'pass->@reserved' -rule 'reject:quic' -rule tcp -rule udp")
 	flag.Func("set", "a named set of networks the rules name among their destinations or their sources as @NAME, repeatable: NAME=DESTINATIONS, NAME made as the NAME of a rule, DESTINATIONS a comma-separated list of CIDRs and IPs of IPv4 and IPv6, "+
 		"such as -set office=10.1.0.0/16,192.0.2.7 -rule 'tcp->@office'", func(value string) error {
@@ -150,9 +151,9 @@ func main() {
 	if len(addrs) != 0 {
 		cfg.Addresses = addrs
 	}
-	cfg.Routes = captureRoutes(cfg.Addresses, routes.Values(), excluded.Values())
 	s.serve.MTU = cfg.MTU
 	s.serve.Rules = rules.Values()
+	cfg.Routes = flagRoutes(cfg.Addresses, s.serve, routes, excluded)
 	s.serve.SniffTimeout = s.relay.SniffTimeout
 	if err := checkRules(flag.CommandLine, s.serve); err != nil {
 		fmt.Fprintf(os.Stderr, "tun: %v\n", err)
@@ -286,6 +287,15 @@ var familiesRoute netip.Prefix
 func newRouteFlags() (routes, excluded *describedList) {
 	return &describedList{flags.NewPrefixList([]netip.Prefix{familiesRoute}), "each family of -addr"},
 		&describedList{flags.NewPrefixList(tun.DefaultExclude().Prefixes()), "the blocks no route reaches, loopback, link-local and multicast, but NAT64"}
+}
+
+// flagRoutes returns the routes of the flags: those of the rules of opts, with rules and without -route and -exclude, which route what the rules decide and leave what they let through whatever it is to the routes of the system;
+// those of -route less -exclude otherwise, see captureRoutes.
+func flagRoutes(addresses []netip.Prefix, opts tun.Options, routes, excluded *describedList) []netip.Prefix {
+	if len(opts.Rules) != 0 && !routes.IsSet() && !excluded.IsSet() {
+		return tun.RuleRoutes(addresses, opts.Rules, opts.Sets).Prefixes()
+	}
+	return captureRoutes(addresses, routes.Values(), excluded.Values())
 }
 
 // captureRoutes returns the routes of the flags: those of -route, with the whole of each family of addresses for familiesRoute, less those of -exclude.

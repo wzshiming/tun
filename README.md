@@ -47,7 +47,12 @@ A flow no rule matches is passed. A rule of a protocol (`tls`, `http`, `ssh`, `q
 tun -rule 'pass->@reserved' -rule 'reject:quic' -rule 'reject:tls->*.ads.example:443,ads.example:443' -rule tcp -rule udp
 ```
 
-The routes still decide what reaches the TUN at all: a rule only ever sees destinations of `-route`.
+The rules are split between the system and the process, as tproxy splits them between its packet filter and the process:
+
+- **Routes** (`RuleRoutes`, and `cmd/tun` with `-rule` but without `-route` and `-exclude`): the destinations that a capture or reject rule may match are routed into the TUN. A destination that an earlier rule lets through whatever the traffic to it is, such as `pass->@reserved`, stays with the system's routes and never enters the TUN.
+- **Process** (`Serve` with `Options.Rules`): the flows the routes take are decided by everything else the rules match: network, ports, sources, protocol and domain. A rule of a protocol or of domains is always decided here.
+
+With `-route` or `-exclude` given, those decide what reaches the TUN, and a rule only ever sees destinations they route.
 
 ## License
 

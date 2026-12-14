@@ -193,3 +193,30 @@ func TestOptionsDecide(t *testing.T) {
 		t.Errorf("Options of tcp decide %v for UDP, want pass", got)
 	}
 }
+
+func TestRuleRoutes(t *testing.T) {
+	addresses := []netip.Prefix{netip.MustParsePrefix("198.18.0.1/30")}
+	if got, want := RuleRoutes(addresses, nil, nil), DefaultRoutes(addresses); !got.Equal(want) {
+		t.Errorf("RuleRoutes without rules = %v, want DefaultRoutes %v", got, want)
+	}
+	var rules []Rule
+	for _, text := range []string{"pass->@reserved", "reject:quic", "tcp->[2001:db8::/32]:443", "udp->@local:53", "tcp"} {
+		r, err := ParseRule(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rules = append(rules, r)
+	}
+	got := RuleRoutes(addresses, rules, nil)
+	for _, addr := range []string{"1.1.1.1", "8.8.8.8"} {
+		if !got.Contains(netip.MustParseAddr(addr)) {
+			t.Errorf("RuleRoutes = %v, want %s routed", got, addr)
+		}
+	}
+	// The reserved blocks a rule lets through, the families without an address and the blocks no route reaches stay off the TUN.
+	for _, addr := range []string{"10.0.0.1", "192.168.1.1", "127.0.0.1", "2001:db8::1"} {
+		if got.Contains(netip.MustParseAddr(addr)) {
+			t.Errorf("RuleRoutes = %v, want %s left off the TUN", got, addr)
+		}
+	}
+}

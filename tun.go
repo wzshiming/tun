@@ -120,6 +120,18 @@ func DefaultRoutes(addresses []netip.Prefix) netset.Prefixes {
 	return netset.Families(addresses).Difference(DefaultExclude())
 }
 
+// RuleRoutes returns the routes of a TUN of addresses that takes the destinations rules decide, the sets they name those of sets: those of DefaultRoutes that rule.Routes of netflow routes for them,
+// every destination a rule that captures or rejects may match, but those an earlier rule lets through whatever the traffic to them is, which stay with the routes of the system, as "pass->@reserved" keeps the reserved blocks.
+// Serve with the same Options.Rules decides then the flows the routes take, by what else the rules match: their network, ports, sources, protocol and domain.
+// Without rules it is DefaultRoutes, as Serve hands every flow to the handler without them.
+func RuleRoutes(addresses []netip.Prefix, rules []Rule, sets Sets) netset.Prefixes {
+	routes := DefaultRoutes(addresses)
+	if len(rules) == 0 {
+		return routes
+	}
+	return routes.Intersection(rule.Routes(rules, sets))
+}
+
 // DefaultExclude returns the set of the destinations no route reaches: 127.0.0.0/8, 169.254.0.0/16, 224.0.0.0/3, ::/8, fe80::/10 and ff00::/8,
 // less the NAT64 prefixes 64:ff9b::/96 and 64:ff9b:1::/48 within ::/8, through which an IPv6-only network reaches the IPv4 Internet.
 func DefaultExclude() netset.Prefixes {
@@ -257,7 +269,7 @@ type Options struct {
 	// The ICMP echo sessions are no traffic of a rule: they are handed to the handler whatever the rules.
 	// Serve fails on rules ParseRule would not write, a rule that is never reached because an earlier rule matches all of its traffic, tcp->443 after tcp for one, a set Sets has not, or rules that neither capture nor reject anything.
 	//
-	// The rules decide the flows the routes of the TUN take, and nothing else: a destination no route takes into the TUN never reaches them.
+	// The rules decide the flows the routes of the TUN take, and nothing else: a destination no route takes into the TUN never reaches them. RuleRoutes returns the routes of the destinations the rules decide, which leave what they let through to the routes of the system.
 	Rules []Rule
 	// Sets are the sets of networks the Rules name, as "tcp->@office" names the set office, see Sets.
 	Sets Sets
