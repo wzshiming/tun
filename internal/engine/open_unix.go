@@ -13,34 +13,14 @@ import (
 	wgtun "golang.zx2c4.com/wireguard/tun"
 
 	"github.com/wzshiming/tun/internal/frame"
-	"github.com/wzshiming/tun/internal/hook"
 	"github.com/wzshiming/tun/internal/peercred"
 	"github.com/wzshiming/tun/internal/privileged"
 )
 
 var createTUN = createPlatformTUN
 
-// Open opens the TUN in this process, which needs administrator privileges: it returns ErrNotElevated without them.
-func Open(ctx context.Context, cfg Config) (*Device, error) {
-	if err := Validate(cfg); err != nil {
-		return nil, err
-	}
-	if !hook.IsElevated() {
-		return nil, ErrNotElevated
-	}
-	return openLocal(ctx, cfg)
-}
-
-// OpenElevated is Open that has the TUN opened by a helper launched with start, prompting for administrator privileges, unless the process is root.
-// The helper hands the TUN back and holds its configuration until the Device is closed.
-func OpenElevated(ctx context.Context, cfg Config, start privileged.Start) (*Device, error) {
-	if err := Validate(cfg); err != nil {
-		return nil, err
-	}
-	if hook.IsElevated() {
-		return openLocal(ctx, cfg)
-	}
-
+// openByHelper is OpenElevated of a process without administrator privileges: the helper hands the TUN back and holds its configuration until the Device is closed.
+func openByHelper(ctx context.Context, cfg Config, start privileged.Start) (*Device, error) {
 	h, err := start(ctx, nil)
 	if err != nil {
 		return nil, err
