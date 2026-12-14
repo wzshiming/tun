@@ -2,6 +2,7 @@ package stack
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -32,7 +33,8 @@ const (
 var (
 	// listenSystemTCP opens the listener of a family's system TCP; tests swap it for one of their client stack.
 	listenSystemTCP = func(addr netip.AddrPort) (net.Listener, error) {
-		return net.ListenTCP("tcp", net.TCPAddrFromAddrPort(addr))
+		lc := net.ListenConfig{Control: systemListenControl}
+		return lc.Listen(context.Background(), "tcp", addr.String())
 	}
 	// systemLinger is how long the port of a connection the system served stays taken once its flow is over, so the last segments of its close,
 	// and the TIME-WAIT of the system's socket, pass before another connection takes the port.

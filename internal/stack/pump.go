@@ -4,10 +4,9 @@ import (
 	"context"
 	"errors"
 	"os"
+	"sync"
 
 	wgtun "golang.zx2c4.com/wireguard/tun"
-	"gvisor.dev/gvisor/pkg/buffer"
-	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
@@ -19,13 +18,16 @@ const offset = 16
 // readPackets hands the packets of dev to the stack, but for those sys, unless nil, takes: it writes those it rewrites back to dev with write, in batches.
 // The TCP segments of a flow read together reach the stack merged, as coalesceTCP merges them.
 // A write that fails loses its batch, which logf reports once for the failures in a row.
-// With vnet, the file of dev when it carries virtio-net headers, it reads the packets whole instead, as readVnet does;
+// With queues, those of dev when it carries virtio-net headers, it reads the packets of each whole instead, as readVnet does;
 // a dev that reads one packet at a time is read ahead of the stack, as readAhead does.
-func readPackets(dev wgtun.Device, vnet *os.File, ep *channel.Endpoint, sys *systemTCP, write func([][]byte) error, logf func(format string, args ...any)) error {
-	if vnet != nil {
-		return readVnet(vnet, ep, sys, logf)
+// The stack works on the packets of different flows in up to shards goroutines, as injector has it, which are done once it returns.
+func readPackets(dev wgtun.Device, queues []*os.File, ep *channel.Endpoint, shards int, sys *systemTCP, write func([][]byte) error, logf func(format string, args ...any)) error {
+	in := newInjector(ep, shards)
+	defer in.close()
+	if len(queues) > 0 {
+		return readQueues(queues, in.inject, sys, logf)
 	}
-	h := &packetHandler{inject: func(packet []byte) { injectPacket(ep, packet) }, sys: sys, write: write, logf: logf}
+	h := &packetHandler{inject: in.inject, sys: sys, write: write, logf: logf}
 	if dev.BatchSize() == 1 {
 		return readAhead(dev, readAheadSlots, h)
 	}
@@ -151,10 +153,30 @@ func (h *packetHandler) flush() {
 	h.stack = h.stack[:0]
 }
 
+// readQueues reads each of queues as readVnet does, in a goroutine of its own, and returns the first error once all the reads ended:
+// a read fails once the device closes, which ends Serve, so it closes the queues for the others to end too.
+func readQueues(queues []*os.File, inject func(packet []byte), sys *systemTCP, logf func(format string, args ...any)) error {
+	if len(queues) == 1 {
+		return readVnet(queues[0], inject, sys, logf)
+	}
+	errs := make(chan error, len(queues))
+	for _, q := range queues {
+		go func() { errs <- readVnet(q, inject, sys, logf) }()
+	}
+	err := <-errs
+	for _, q := range queues {
+		q.Close()
+	}
+	for range len(queues) - 1 {
+		<-errs
+	}
+	return err
+}
+
 // readVnet hands the packets of f, a Linux TUN that carries virtio-net headers, to the stack whole, but for those sys, unless nil, takes, which it writes back to f with their headers.
 // A TCP packet the kernel left for it to segment, up to 64 KiB, goes to the stack as one segment, and one whose checksum the kernel left partial as validated, the kernel being where it came from;
 // a UDP packet to segment is cut into its datagrams. A write that fails loses its packet, which logf reports once for the failures in a row.
-func readVnet(f *os.File, ep *channel.Endpoint, sys *systemTCP, logf func(format string, args ...any)) error {
+func readVnet(f *os.File, inject func(packet []byte), sys *systemTCP, logf func(format string, args ...any)) error {
 	buf := make([]byte, offset+65535)
 	in := buf[offset-vnetHdrLen:]
 	failing := false
@@ -173,7 +195,7 @@ func readVnet(f *os.File, ep *channel.Endpoint, sys *systemTCP, logf func(format
 		switch h.gsoType &^ vnetGSOECN {
 		case vnetGSONone, vnetGSOTCPv4, vnetGSOTCPv6:
 		case vnetGSOUDPL4:
-			if err := splitUDP(packet, int(h.gsoSize), func(seg []byte) { injectPacket(ep, seg) }); err != nil {
+			if err := splitUDP(packet, int(h.gsoSize), inject); err != nil {
 				logf("%v", err)
 			}
 			continue
@@ -197,31 +219,17 @@ func readVnet(f *os.File, ep *channel.Endpoint, sys *systemTCP, logf func(format
 		if !validated && !transportChecksumValid(packet) {
 			continue
 		}
-		injectPacket(ep, packet)
+		inject(packet)
 	}
-}
-
-func injectPacket(ep *channel.Endpoint, packet []byte) {
-	var protocol tcpip.NetworkProtocolNumber
-	switch header.IPVersion(packet) {
-	case header.IPv4Version:
-		protocol = header.IPv4ProtocolNumber
-	case header.IPv6Version:
-		protocol = header.IPv6ProtocolNumber
-	default:
-		return
-	}
-	pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(packet)})
-	ep.InjectInbound(protocol, pkt)
-	pkt.DecRef()
 }
 
 // writePackets writes the packets the stack sends to dev, in batches of those already queued.
 // A packet takes at most the link MTU, which the stack never exceeds, but a buffer has room for 65535 bytes past offset:
 // a Linux TUN with offloads coalesces the segments of a flow in a batch into the first one's buffer, which it can only grow within its capacity, and the MTU may grow.
 // A write that fails loses its batch, which logf reports once for the failures in a row, unless ctx ended, as the device is closed under the write then.
-// With vnet, the file of dev when it carries virtio-net headers, a packet the stack leaves the kernel to segment or checksum, of up to 64 KiB, goes to vnet with its header, after the batch before it.
-func writePackets(ctx context.Context, dev wgtun.Device, vnet *os.File, ep *channel.Endpoint, write func([][]byte) error, logf func(format string, args ...any)) {
+// With queues, those of dev when it carries virtio-net headers, a packet the stack leaves the kernel to segment or checksum, of up to 64 KiB, goes to a queue with its header, after the batch before it:
+// with one queue, written here; with more, by the goroutine of the queue its flow hashes to, which keeps the packets of a flow in order.
+func writePackets(ctx context.Context, dev wgtun.Device, queues []*os.File, ep *channel.Endpoint, write func([][]byte) error, logf func(format string, args ...any)) {
 	bufs := make([][]byte, dev.BatchSize())
 	for i := range bufs {
 		bufs[i] = make([]byte, offset+65535)
@@ -238,24 +246,16 @@ func writePackets(ctx context.Context, dev wgtun.Device, vnet *os.File, ep *chan
 		}
 		batch = batch[:0]
 	}
-	var whole []byte
-	if vnet != nil {
-		whole = make([]byte, offset+65535)
+	var qw *queueWriters
+	if len(queues) > 0 {
+		qw = newQueueWriters(ctx, queues, logf)
+		defer qw.close()
 	}
 	for pkt := ep.ReadContext(ctx); pkt != nil; pkt = ep.ReadContext(ctx) {
 		for pkt != nil {
-			if h, ok := vnetHdrOf(pkt); ok && vnet != nil && pkt.Size() <= len(whole)-offset {
+			if h, ok := vnetHdrOf(pkt); ok && qw != nil && pkt.Size() <= 65535 {
 				flush()
-				h.encode(whole[offset-vnetHdrLen:])
-				n := offset
-				for _, view := range pkt.AsSlices() {
-					n += copy(whole[n:], view)
-				}
-				_, err := vnet.Write(whole[offset-vnetHdrLen : n])
-				if err != nil && !failing && ctx.Err() == nil {
-					logf("failed to write a packet to the device, which is lost: %v", err)
-				}
-				failing = err != nil
+				qw.write(h, pkt)
 			} else if buf := bufs[len(batch)]; pkt.Size() <= int(ep.MTU()) {
 				// A packet over the MTU would be cut short, so it is dropped instead.
 				n := offset
@@ -272,6 +272,94 @@ func writePackets(ctx context.Context, dev wgtun.Device, vnet *os.File, ep *chan
 		}
 		flush()
 	}
+}
+
+// queueWritersDepth is how many packets wait for each queue's writer before writePackets does.
+const queueWritersDepth = 16
+
+// queueWriters writes packets with their virtio-net headers to the queues of a TUN: to its one queue at once, or, with more, from a goroutine of each queue, each taking the flows that hash to it in order.
+// A write that fails loses its packet, which logf reports once for the failures in a row of a queue, unless ctx ended.
+type queueWriters struct {
+	ctx    context.Context
+	logf   func(format string, args ...any)
+	queues []*queueWriter
+	done   sync.WaitGroup
+}
+
+type queueWriter struct {
+	f       *os.File
+	free    chan []byte
+	full    chan []byte
+	failing bool
+}
+
+func newQueueWriters(ctx context.Context, queues []*os.File, logf func(format string, args ...any)) *queueWriters {
+	qw := &queueWriters{ctx: ctx, logf: logf}
+	depth := queueWritersDepth
+	if len(queues) == 1 {
+		depth = 1
+	}
+	for _, f := range queues {
+		w := &queueWriter{f: f, free: make(chan []byte, depth), full: make(chan []byte, depth)}
+		for range depth {
+			w.free <- make([]byte, offset+65535)
+		}
+		qw.queues = append(qw.queues, w)
+		if len(queues) > 1 {
+			qw.done.Go(func() {
+				for b := range w.full {
+					qw.send(w, b)
+					w.free <- b[:cap(b)]
+				}
+			})
+		}
+	}
+	return qw
+}
+
+// write writes pkt with its header h to the queue its flow hashes to, by its first bytes, which hold its IP header and its ports.
+func (qw *queueWriters) write(h vnetHdr, pkt *stack.PacketBuffer) {
+	w := qw.queues[0]
+	if len(qw.queues) > 1 {
+		var head [header.IPv6MinimumSize + 4]byte
+		n := 0
+		for _, view := range pkt.AsSlices() {
+			if n += copy(head[n:], view); n == len(head) {
+				break
+			}
+		}
+		w = qw.queues[flowHash(head[:n])%uint32(len(qw.queues))]
+	}
+	buf := <-w.free
+	h.encode(buf[offset-vnetHdrLen:])
+	n := offset
+	for _, view := range pkt.AsSlices() {
+		n += copy(buf[n:], view)
+	}
+	if len(qw.queues) == 1 {
+		qw.send(w, buf[:n])
+		w.free <- buf
+		return
+	}
+	w.full <- buf[:n]
+}
+
+func (qw *queueWriters) send(w *queueWriter, b []byte) {
+	_, err := w.f.Write(b[offset-vnetHdrLen:])
+	if err != nil && !w.failing && qw.ctx.Err() == nil {
+		qw.logf("failed to write a packet to the device, which is lost: %v", err)
+	}
+	w.failing = err != nil
+}
+
+// close returns once the writers wrote what they hold.
+func (qw *queueWriters) close() {
+	if len(qw.queues) > 1 {
+		for _, w := range qw.queues {
+			close(w.full)
+		}
+	}
+	qw.done.Wait()
 }
 
 // drainEvents reads events until they end or stop closes, calling mtuUpdate for each EventMTUUpdate.

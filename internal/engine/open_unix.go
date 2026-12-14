@@ -18,7 +18,7 @@ import (
 	"github.com/wzshiming/tun/internal/privileged"
 )
 
-var createTUN = func(name string, mtu int) (wgtun.Device, error) { return wgtun.CreateTUN(name, mtu) }
+var createTUN = createPlatformTUN
 
 // Open opens the TUN in this process, which needs administrator privileges: it returns ErrNotElevated without them.
 func Open(ctx context.Context, cfg Config) (*Device, error) {
@@ -51,24 +51,24 @@ func OpenElevated(ctx context.Context, cfg Config, start privileged.Start) (*Dev
 		return nil, fmt.Errorf("tun: tun helper: %w", err)
 	}
 	var rep reply
-	var f *os.File
+	var files []*os.File
 	conn.SetDeadline(time.Now().Add(relayConnectTimeout))
 	if err = frame.Write(conn, cfg); err == nil {
-		f, err = frame.ReadFile(conn, &rep)
+		files, err = frame.ReadFiles(conn, &rep)
 	}
 	if err == nil && rep.Error != "" {
 		err = errors.New(rep.Error)
 	}
-	if err == nil && f == nil {
+	if err == nil && len(files) == 0 {
 		err = errors.New("reply carries no TUN descriptor")
 	}
 	var dev wgtun.Device
 	if err != nil {
-		if f != nil {
+		for _, f := range files {
 			f.Close()
 		}
 		err = fmt.Errorf("tun: tun helper: %w", err)
-	} else if dev, err = deviceFromFile(f); err != nil {
+	} else if dev, err = deviceFromFiles(files); err != nil {
 		err = fmt.Errorf("tun: %w", err)
 	} else if ctx.Err() != nil {
 		// ctx ended as the helper replied.

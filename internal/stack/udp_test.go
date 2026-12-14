@@ -489,11 +489,7 @@ func TestUDPSessionQueueDropsNewDatagramsBeyond128(t *testing.T) {
 			}
 			<-release
 		}))
-		m.Handle("tcp", "", netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
-			if conn, err := netflow.Accept(f); err == nil {
-				io.Copy(conn, conn)
-			}
-		}))
+		m.Handle("udp", ":7", testEcho)
 	})
 	t.Cleanup(func() { close(release) })
 	fam := udpFamilies[0]
@@ -501,9 +497,12 @@ func TestUDPSessionQueueDropsNewDatagramsBeyond128(t *testing.T) {
 	for i := range sent {
 		testSendTo(t, conn, []byte(fmt.Sprint(i)), fam.first)
 	}
-	// The stack handles packets in order, so an echo through it after the burst shows the burst handled without blocking.
-	echo := env.dialTCP(t, "10.0.0.9:7")
-	testDeliver(t, echo, echo, "echo")
+	// The stack handles the packets of a shard in order, so an echo on the burst's shard after it shows the burst handled without blocking.
+	echo := env.listenUDPOnShardOf(t, conn, netip.AddrPortFrom(fam.first.Addr(), 7))
+	testSendTo(t, echo, []byte("echo"), netip.AddrPortFrom(fam.first.Addr(), 7))
+	if got := testRecvFrom(t, echo); got.err != nil || got.payload != "echo" {
+		t.Fatalf("echo on the burst's shard = %+v, want %q", got, "echo")
+	}
 	session := testReceive(t, accepted, "the session's Accept")
 	var got []string
 	for {

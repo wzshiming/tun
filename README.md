@@ -26,6 +26,10 @@ Both stacks also cut the per-packet work of bulk TCP:
 
 - On Linux, where the TUN carries a virtio-net header (`IFF_VNET_HDR`), they exchange segmentation offloads with the kernel: gVisor sends TCP segments of up to 64 KiB for the kernel to cut (GSO), takes the kernel's large TCP segments whole instead of cutting them, without checking checksums the kernel vouched for, and `mixed` passes the system's large segments between it and gVisor without cutting them.
 - On macOS and Windows, whose TUNs have no offloads and give a packet a read, the TUN is read ahead of the stack in a goroutine of its own; the TCP segments of a flow read meanwhile reach gVisor merged into one (GRO in userspace), and gVisor builds its segments of up to 64 KiB of data at once (gVisor's GSO).
+- On Linux, the TUN has a queue a processor, up to 8, which the kernel spreads the flows it sends over; the stack reads and writes each queue in a goroutine of its own. A queue past the first stays detached, getting nothing, until `Serve` reads it, so a TUN read by anything else works as one of a queue.
+- Everywhere, gVisor works on the packets it reads on up to 8 goroutines, one a processor, each taking the flows that hash to it in order: a TCP flow by its addresses and ports, a UDP session by its client's address and port.
+- A gVisor TCP connection's receive buffer grows with its rate and round trip up to 8 MiB, past gVisor's 4 MiB, for clients some milliseconds away.
+- On Windows, the connections `mixed` hands to the system have a 1 MiB receive buffer: Windows' receive window auto-tuning otherwise holds their window at 128 or 256 KiB, which halves a single upload at random.
 
 ## License
 
