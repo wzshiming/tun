@@ -269,3 +269,75 @@ func TestMainAcceptsTheStackFlag(t *testing.T) {
 		t.Errorf("main -stack=kernel exited %d with stderr %q, want it rejected with %q", code, stderr, want)
 	}
 }
+
+func TestMainAcceptsTheRuleAndSetFlags(t *testing.T) {
+	for _, args := range [][]string{
+		{"-rule=pass->@reserved", "-rule=reject:quic", "-rule=tcp", "-rule=udp"},
+		{"-set=office=10.1.0.0/16,192.0.2.7", "-rule=office=tcp->@office"},
+		{"-rule=reject:tls->*.ads.example:443,ads.example:443", "-rule=pass:ssh", "-rule=tcp"},
+	} {
+		if code, stderr := testRunMain(t, args...); code != testStopExitCode {
+			t.Errorf("main %q exited %d with stderr %q, want the flags accepted", args, code, stderr)
+		}
+	}
+	for _, arg := range []string{"-rule=tcp->", "-rule=drop:tcp", "-set=office", "-set=tcp=10.0.0.0/8", "-set=office=10.0.0.0/33"} {
+		if code, _ := testRunMain(t, arg); code == testStopExitCode {
+			t.Errorf("main %s parsed up to %s, want the value rejected", arg, testStopFlag)
+		}
+	}
+}
+
+func TestCheckRules(t *testing.T) {
+	rules := func(texts ...string) []tun.Rule {
+		var rs []tun.Rule
+		for _, text := range texts {
+			r, err := tun.ParseRule(text)
+			if err != nil {
+				t.Fatalf("ParseRule(%q): %v", text, err)
+			}
+			rs = append(rs, r)
+		}
+		return rs
+	}
+	office := tun.Sets{"office": ttPrefixes("10.1.0.0/16")}
+	for _, test := range []struct {
+		name string
+		opts tun.Options
+		dns  bool
+		want string
+	}{
+		{"no rules", tun.Options{}, true, ""},
+		{"a set without rules", tun.Options{Sets: office}, false, "without any -rule"},
+		{"rules", tun.Options{Rules: rules("pass->@reserved", "tcp")}, false, ""},
+		{"never reached", tun.Options{Rules: rules("tcp", "tcp->443")}, false, "never reached"},
+		{"a set named", tun.Options{Rules: rules("tcp<-@office"), Sets: office}, false, ""},
+		{"a set not given", tun.Options{Rules: rules("tcp->@office")}, false, "office"},
+		{"a set not named", tun.Options{Rules: rules("tcp"), Sets: office}, false, `no rule names the set "office"`},
+		{"dns captured", tun.Options{Rules: rules("udp->53", "tcp")}, true, ""},
+		{"dns not captured", tun.Options{Rules: rules("tcp")}, true, "-dns"},
+	} {
+		fs := flag.NewFlagSet("tun", flag.ContinueOnError)
+		fs.String("dns", "", "")
+		if test.dns {
+			fs.Parse([]string{"-dns=1.1.1.1:53"})
+		}
+		err := checkRules(fs, test.opts)
+		if test.want == "" && err != nil || test.want != "" && (err == nil || !strings.Contains(err.Error(), test.want)) {
+			t.Errorf("%s: checkRules = %v, want an error of %q", test.name, err, test.want)
+		}
+	}
+}
+
+func TestCapturedAddrsKeepTheAddressesTheRulesCapture(t *testing.T) {
+	addrs := []netip.Addr{netip.MustParseAddr("198.18.0.2"), netip.MustParseAddr("fd00:6a77:7761::2")}
+	if got := capturedAddrs(tun.Options{}, addrs, 80); !slices.Equal(got, addrs) {
+		t.Errorf("capturedAddrs without rules = %v, want %v", got, addrs)
+	}
+	tcp6, err := tun.ParseRule("tcp->::/0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := capturedAddrs(tun.Options{Rules: []tun.Rule{tcp6}}, addrs, 80); !slices.Equal(got, addrs[1:]) {
+		t.Errorf("capturedAddrs of tcp->::/0 = %v, want %v", got, addrs[1:])
+	}
+}

@@ -1,6 +1,7 @@
 // Command tun captures the system's traffic into a TUN device, forwards every
 // flow directly through the physical interface and logs it.
 // It serves a page saying ready over HTTP at port 80, or that of -ready-port, of the address next to each of the device's, by default http://198.18.0.2/ and http://[fd00:6a77:7761::2]/, which answers once the device captures and the flows are served.
+// The -rule flags, those of tproxy, decide which flows are relayed by the handler, which are let through directly and which are refused.
 package main
 
 import (
@@ -9,16 +10,19 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"maps"
 	"net/netip"
 	"os"
 	"os/signal"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 
 	"github.com/wzshiming/netflow/flags"
 	"github.com/wzshiming/netflow/netset"
 	"github.com/wzshiming/netflow/relay"
+	"github.com/wzshiming/netflow/rule"
 	"github.com/wzshiming/tun"
 	"github.com/wzshiming/tun/bypass"
 	"github.com/wzshiming/tun/elevated"
@@ -79,8 +83,47 @@ func main() {
 		flag.IntVar(&cfg.Windows.RingCapacity, "ring-capacity", cfg.Windows.RingCapacity, "bytes of each Wintun ring, a power of two from 131072 to 67108864 (0 means 8 MiB)")
 		flag.StringVar(&cfg.Windows.GUID, "guid", cfg.Windows.GUID, "GUID of the Wintun adapter (default derived from -name)")
 	}
+	rules := &flags.List[tun.Rule]{Parse: tun.ParseRule}
+	flag.Var(rules, "rule", "a rule of what becomes of the TCP and UDP flows the TUN captures, repeatable, as tproxy writes them: [NAME=][capture:|pass:|reject:][tcp|udp|PROTOCOL|tcp:unknown|udp:unknown][->DESTINATIONS][<-SOURCES], "+
+		"NAME of a capture rule made of lower-case letters, digits, - and _ starting with a letter, both networks without tcp or udp, "+
+		"PROTOCOL one of tls, http, http2, ssh, socks4 and socks5 over TCP, or quic over UDP, told by what the client sends first, or unknown for none of them, "+
+		"DESTINATIONS a comma-separated list of networks, domains, ports, or networks and domains with their port: "+
+		"a network a CIDR or an IP, @NAME of a set of -set, @reserved for the blocks reserved by the IANA or @local for the addresses of the machine itself, "+
+		"a domain such as example.com or *.example.com, the server name of TLS and QUIC or the Host of HTTP, a port a number or a range such as 8000..8999, a network with its port NETWORK:PORT, [NETWORK]:PORT for IPv6, "+
+		"SOURCES written as DESTINATIONS, of the networks and the source ports the traffic comes from. A rule with destinations or sources is quoted for the shell, which reads > and < as redirections. "+
+		"The rules are evaluated in their order, the first rule that matches decides: a capture rule hands the flow to the handler, which relays it, mirrors its DNS and logs it, a pass rule relays it directly, a reject rule refuses it, "+
+		"and what no rule matches is relayed directly; a rule of a protocol or of domains has the flow read for -sniff-timeout before the rules decide. "+
+		"Without any, every flow is handed to the handler; ICMP always is. "+
+		"Such as -rule 'pass->@reserved' -rule 'reject:quic' -rule tcp -rule udp")
+	flag.Func("set", "a named set of networks the rules name among their destinations or their sources as @NAME, repeatable: NAME=DESTINATIONS, NAME made as the NAME of a rule, DESTINATIONS a comma-separated list of CIDRs and IPs of IPv4 and IPv6, "+
+		"such as -set office=10.1.0.0/16,192.0.2.7 -rule 'tcp->@office'", func(value string) error {
+		name, list, ok := strings.Cut(value, "=")
+		if !ok {
+			return errors.New("want NAME=DESTINATIONS")
+		}
+		if _, ok := s.serve.Sets[name]; ok {
+			return fmt.Errorf("the set %q is given twice", name)
+		}
+		var set []netip.Prefix
+		for item := range strings.SplitSeq(list, ",") {
+			p, err := rule.ParseNetwork(strings.TrimSpace(item))
+			if err != nil {
+				return err
+			}
+			set = append(set, p)
+		}
+		if err := (tun.Sets{name: set}).Check(); err != nil {
+			return err
+		}
+		if s.serve.Sets == nil {
+			s.serve.Sets = tun.Sets{}
+		}
+		s.serve.Sets[name] = set
+		return nil
+	})
 	s.relay.ICMP = true
 	flags.Relay(flag.CommandLine, &s.relay)
+	flag.Lookup("sniff-timeout").Usage = "how long -sniff, and a rule of a protocol or of domains, wait for the client to send what tells the domain and the protocol (0 means 300ms)"
 	flag.DurationVar(&s.serve.AnswerTimeout, "answer-timeout", 0, "how long a TCP connection may wait for its target to be dialled (0 means 30s)")
 	flag.DurationVar(&s.serve.KeepAliveIdle, "tcp-keepalive-idle", 0, "how long a TCP client may stay silent before it is sent keepalive probes (0 means 60s)")
 	flag.DurationVar(&s.serve.KeepAliveInterval, "tcp-keepalive-interval", 0, "time between TCP keepalive probes (0 means 15s)")
@@ -109,11 +152,17 @@ func main() {
 	}
 	cfg.Routes = captureRoutes(cfg.Addresses, routes.Values(), excluded.Values())
 	s.serve.MTU = cfg.MTU
+	s.serve.Rules = rules.Values()
+	s.serve.SniffTimeout = s.relay.SniffTimeout
+	if err := checkRules(flag.CommandLine, s.serve); err != nil {
+		fmt.Fprintf(os.Stderr, "tun: %v\n", err)
+		os.Exit(2)
+	}
 	// The OS that routes the device's own addresses into it expects them to answer ICMP echo, and the ready page is next to them.
 	for _, address := range cfg.Addresses {
 		s.relay.Echo = append(s.relay.Echo, address.Addr())
 	}
-	s.relay.ReadyAddrs = readyAddrs(cfg.Addresses)
+	s.relay.ReadyAddrs = capturedAddrs(s.serve, readyAddrs(cfg.Addresses), s.relay.ReadyPort)
 
 	// SIGHUP is sent when the terminal goes away; a process that died of it would not close the device, nor say the interface is down.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
@@ -163,6 +212,55 @@ func run(ctx context.Context, s settings) error {
 		return nil
 	}
 	return err
+}
+
+// checkRules reports what of the rules of opts Serve would refuse, before the device is opened, a set of -set no rule names, which is surely a mistake, and a -dns flag fs set while the rules capture no DNS query over UDP, which it would change nothing of.
+func checkRules(fs *flag.FlagSet, opts tun.Options) error {
+	if len(opts.Rules) == 0 {
+		if len(opts.Sets) != 0 {
+			return errors.New("-set is given without any -rule to name it")
+		}
+		return nil
+	}
+	if err := rule.Check(opts.Rules, opts.Sets); err != nil {
+		return err
+	}
+	named := map[string]bool{}
+	for _, r := range opts.Rules {
+		for _, name := range slices.Concat(r.Sets, r.SourceSets) {
+			named[name] = true
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(opts.Sets)) {
+		if !named[name] {
+			return fmt.Errorf("no rule names the set %q of -set", name)
+		}
+	}
+	var dns []string
+	fs.Visit(func(f *flag.Flag) {
+		if strings.HasPrefix(f.Name, "dns") {
+			dns = append(dns, "-"+f.Name)
+		}
+	})
+	captures := slices.ContainsFunc(opts.Rules, func(r tun.Rule) bool {
+		return r.Action == tun.ActionCapture && r.Network.Matches(tun.UDP) &&
+			(len(r.Ports) == 0 || slices.ContainsFunc(r.Ports, func(p tun.PortRange) bool { return p.Contains(53) }))
+	})
+	if len(dns) != 0 && !captures {
+		return fmt.Errorf("%s apply to the DNS queries the rules capture, and no rule captures those over UDP: add -rule 'udp->53' before the others", strings.Join(dns, ", "))
+	}
+	return nil
+}
+
+// capturedAddrs returns the addresses of addrs whose TCP port the rules of opts hand to the handler: a connection to another never reaches it.
+func capturedAddrs(opts tun.Options, addrs []netip.Addr, port uint16) []netip.Addr {
+	var kept []netip.Addr
+	for _, addr := range addrs {
+		if opts.Decide(tun.Traffic{Network: tun.TCP, Dst: netip.AddrPortFrom(addr, port)}) == tun.ActionCapture {
+			kept = append(kept, addr)
+		}
+	}
+	return kept
 }
 
 // describedList is a list of prefixes whose usage describes its defaults rather than list them.

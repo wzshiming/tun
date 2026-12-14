@@ -31,6 +31,24 @@ Both stacks also cut the per-packet work of bulk TCP:
 - A gVisor TCP connection's receive buffer grows with its rate and round trip up to 8 MiB, past gVisor's 4 MiB, for clients some milliseconds away.
 - On Windows, the connections `mixed` hands to the system have a 1 MiB receive buffer: Windows' receive window auto-tuning otherwise holds their window at 128 or 256 KiB, which halves a single upload at random.
 
+## Rules
+
+`Options.Rules` (`-rule` and `-set` of `cmd/tun`) decide what becomes of each TCP connection and UDP flow the routes take into the TUN. They are the rules of [tproxy](https://github.com/wzshiming/tproxy), from package `rule` of [netflow](https://github.com/wzshiming/netflow), written the same way. The first rule that matches a flow decides:
+
+| Action | What becomes of the flow |
+| --- | --- |
+| `capture` (default) | handed to the handler, with the rule's name in its ctx (`RuleName`, `RuleMux`) |
+| `pass` | relayed to its destination off the TUN, by `Options.Direct` or the dialer of package `bypass` |
+| `reject` | a TCP connection reset, a UDP flow answered with ICMP port unreachable |
+
+A flow no rule matches is passed. A rule of a protocol (`tls`, `http`, `ssh`, `quic`, ...) or of domains has the flow read for `Options.SniffTimeout` before the rules decide. ICMP echo is handed to the handler whatever the rules, and without any rule every flow is.
+
+```sh
+tun -rule 'pass->@reserved' -rule 'reject:quic' -rule 'reject:tls->*.ads.example:443,ads.example:443' -rule tcp -rule udp
+```
+
+The routes still decide what reaches the TUN at all: a rule only ever sees destinations of `-route`.
+
 ## License
 
 Licensed under the MIT License. See [LICENSE](./LICENSE) for the full license text.

@@ -4,11 +4,13 @@
 // Package github.com/wzshiming/tun/elevated opens it from a process without them, prompting for them.
 // A netflow.ServeMux dispatches the flows by network and destination to the handlers of its packages handler/tcp, handler/udp, handler/dns and handler/icmp, or to handlers of the caller.
 // The connections a handler opens have to stay off the TUN: package bypass opens them.
+// Rules, written as those of package github.com/wzshiming/tproxy, decide which flows the handler is handed, which are let through to their destination and which are refused, see Options.Rules.
 package tun
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"time"
 
@@ -16,7 +18,11 @@ import (
 
 	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/flowlog"
+	"github.com/wzshiming/netflow/handler/tcp"
+	"github.com/wzshiming/netflow/handler/udp"
 	"github.com/wzshiming/netflow/netset"
+	"github.com/wzshiming/tun/bypass"
+	"github.com/wzshiming/tun/internal/rules"
 	"github.com/wzshiming/tun/internal/unrouted"
 
 	"github.com/wzshiming/tun/internal/engine"
@@ -245,22 +251,66 @@ type Options struct {
 	Stack Stack
 	// Addresses are the device's own addresses with their subnets, which StackMixed needs; nil takes those the *Device of Open holds when Serve starts.
 	Addresses []netip.Prefix
+	// Rules decide what becomes of the TCP and UDP flows; without them every flow is handed to the handler, see Decide.
+	// They are evaluated in their order, the first rule that matches the flow decides with its Action: ActionCapture hands it to the handler, with a ctx that carries the Name of the rule, see RuleName,
+	// ActionPass relays it to its destination off the TUN with Direct, and ActionReject refuses it. The flows no rule matches are let through as well.
+	// The ICMP echo sessions are no traffic of a rule: they are handed to the handler whatever the rules.
+	// Serve fails on rules ParseRule would not write, a rule that is never reached because an earlier rule matches all of its traffic, tcp->443 after tcp for one, a set Sets has not, or rules that neither capture nor reject anything.
+	//
+	// The rules decide the flows the routes of the TUN take, and nothing else: a destination no route takes into the TUN never reaches them.
+	Rules []Rule
+	// Sets are the sets of networks the Rules name, as "tcp->@office" names the set office, see Sets.
+	Sets Sets
+	// SniffTimeout is how long a flow whose rule depends on its protocol or its domain waits for its client to send what tells them, see ParseRule; 0 means 300ms.
+	// A protocol whose server speaks first, such as SMTP, waits that long before it is served.
+	SniffTimeout time.Duration
+	// Direct serves the flows the Rules let through, relaying them to their destination; it has to keep the conns it opens off the TUN.
+	// nil relays them with the Dialer and ListenConfig of package bypass for the *Device of Open, which follow its Routes; a device that Open did not return, with Rules, needs one.
+	Direct netflow.Handler
 	// Logger reports what Serve does to a flow on its own, a TCP flow it rejects as left unanswered or a session it ends for one more, and what fails;
 	// a *log.Logger is one, and nil, a nil *log.Logger included, logs with log.Default, as netflow's do.
 	Logger flowlog.Logger
 }
 
 // Serve terminates the IP packets of d in a gVisor netstack and hands each TCP connection, UDP flow and ICMP echo session it captures to handler until ctx ends or reading d fails, and always closes d.
+// With Options.Rules, the rules decide which TCP connections and UDP flows handler is handed, which are let through to their destination and which are refused, see Options.Rules.
 // A nil handler refuses every flow: TCP with a reset, UDP with ICMP port unreachable, ICMP echo with silence.
 // Before returning it closes the conns still accepted and waits for every ServeFlow to return.
 //
 // d is any TUN of wireguard-go's package tun: the *Device of Open is one, and so is a TUN that something else opened and routes to,
 // such as the descriptor of Android's VpnService or of a network namespace, which wireguard-go's CreateUnmonitoredTUNFromFD takes.
 func Serve(ctx context.Context, d wgtun.Device, handler netflow.Handler, opts Options) error {
-	if opts.Stack == StackMixed && opts.Addresses == nil {
-		if dev, ok := d.(*Device); ok {
-			opts.Addresses = dev.Config().Addresses
-		}
+	dev, isDevice := d.(*Device)
+	if opts.Stack == StackMixed && opts.Addresses == nil && isDevice {
+		opts.Addresses = dev.Config().Addresses
 	}
-	return stack.Serve(ctx, d, handler, stack.Options(opts))
+	if len(opts.Rules) != 0 {
+		direct := opts.Direct
+		if direct == nil {
+			if !isDevice {
+				d.Close()
+				return errors.New("tun: Options.Direct is needed to let the flows of the rules through on a device that Open did not return")
+			}
+			direct = directHandler(dev.Routes)
+		}
+		h, err := rules.Handler(handler, rules.Config{Rules: opts.Rules, Sets: opts.Sets, SniffTimeout: opts.SniffTimeout, Direct: direct})
+		if err != nil {
+			d.Close()
+			return fmt.Errorf("tun: %w", err)
+		}
+		handler = h
+	}
+	return stack.Serve(ctx, d, handler, stack.Options{
+		MTU: opts.MTU, AnswerTimeout: opts.AnswerTimeout, KeepAliveIdle: opts.KeepAliveIdle, KeepAliveInterval: opts.KeepAliveInterval,
+		MaxICMPSessions: opts.MaxICMPSessions, MaxUDPSessions: opts.MaxUDPSessions, SessionQueueLen: opts.SessionQueueLen, MaxTCPHandshakes: opts.MaxTCPHandshakes,
+		LinkQueueLen: opts.LinkQueueLen, Stack: opts.Stack, Addresses: opts.Addresses, Logger: opts.Logger,
+	})
+}
+
+// directHandler returns the handler that relays a flow to its target with the Dialer and ListenConfig of package bypass, which keep off the destinations of routes.
+func directHandler(routes func() netset.Prefixes) netflow.Handler {
+	mux := netflow.NewServeMux()
+	mux.Handle("tcp", "", &tcp.Handler{DialContext: bypass.NewDialer(routes).DialContext})
+	mux.Handle("udp", "", &udp.Handler{ListenPacket: bypass.NewListenConfig(routes).ListenPacket})
+	return mux
 }
