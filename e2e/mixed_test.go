@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"os/exec"
+	"runtime"
 	"syscall"
 	"testing"
 	"time"
@@ -36,6 +38,11 @@ func TestE2ERootMixed(t *testing.T) {
 		t.Logf("Open warned, IPv6 left out: %q", dev.Warnings)
 	}
 	ttWaitFor(t, 10*time.Second, func() bool { return ttIfaceHas(dev.Interface, "198.18.0.1") }, dev.Interface+" to hold 198.18.0.1")
+	t.Cleanup(func() {
+		if t.Failed() {
+			ttLogMixedState(t)
+		}
+	})
 
 	echo := ttServeLocal(t, ttEchoServer)
 	rec := &ttDialRecorder{redirect: map[string]string{
@@ -109,5 +116,23 @@ func TestE2ERootMixed(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("Serve still running 10s after cancel")
+	}
+}
+
+// ttLogMixedState logs what decides whether the system's TCP reaches the mixed stack: the routes to the peers of the TUN's addresses, and the firewall of Windows.
+func ttLogMixedState(t *testing.T) {
+	t.Helper()
+	var cmds [][]string
+	switch runtime.GOOS {
+	case "darwin":
+		cmds = [][]string{{"/sbin/route", "-n", "get", "-inet", "198.18.0.2"}, {"/sbin/route", "-n", "get", "-inet6", "fd00:6a77:7761::2"}, {"/usr/sbin/netstat", "-rn"}}
+	case "windows":
+		cmds = [][]string{{"netsh", "advfirewall", "show", "allprofiles", "state"}, {"route", "print", "198.18.*"}, {"netsh", "interface", "ipv4", "show", "addresses"}}
+	default:
+		cmds = [][]string{{"ip", "route", "get", "198.18.0.2"}}
+	}
+	for _, argv := range cmds {
+		out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput()
+		t.Logf("%q: %v\n%s", argv, err, out)
 	}
 }

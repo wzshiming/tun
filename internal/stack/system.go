@@ -14,6 +14,8 @@ import (
 
 	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/capture"
+
+	"github.com/wzshiming/tun/internal/peer"
 )
 
 // Stack chooses what terminates the TCP connections Serve captures.
@@ -43,28 +45,6 @@ const (
 	systemPortFirst = 1024
 	systemPortCount = 65536 - systemPortFirst
 )
-
-// peerAddr returns an address of the subnet of p other than its own, the one after it or else the one before, that is neither the subnet's network address nor its IPv4 broadcast address; or the zero Addr if there is none.
-func peerAddr(p netip.Prefix) netip.Addr {
-	subnet := p.Masked()
-	usable := func(addr netip.Addr) bool {
-		if !addr.IsValid() || !subnet.Contains(addr) {
-			return false
-		}
-		// A /31 has neither a network nor a broadcast address.
-		if addr.Is4() && subnet.Bits() < 31 {
-			return addr != subnet.Addr() && subnet.Contains(addr.Next())
-		}
-		return true
-	}
-	if next := p.Addr().Next(); usable(next) {
-		return next
-	}
-	if prev := p.Addr().Prev(); usable(prev) {
-		return prev
-	}
-	return netip.Addr{}
-}
 
 // systemTCP serves the TCP connections of the families it holds with the TCP of the system: it rewrites each connection of a client into one from a fake peer, an address of the device's subnet,
 // to a listener of its own on the device's address, and the system's segments back. The device routes the fake peer, so the system sends its segments back through it.
@@ -121,8 +101,8 @@ func newSystemTCP(g *gateway, addresses []netip.Prefix, maxPending int, write fu
 		if self.Is6() {
 			i, netProto = 1, header.IPv6ProtocolNumber
 		}
-		peer := peerAddr(netip.PrefixFrom(self, p.Bits()))
-		if m.fams[i] != nil || !peer.IsValid() {
+		peerIP := peer.Of(netip.PrefixFrom(self, p.Bits()))
+		if m.fams[i] != nil || !peerIP.IsValid() {
 			continue
 		}
 		ln, err := listenSystemTCP(netip.AddrPortFrom(self, 0))
@@ -138,8 +118,8 @@ func newSystemTCP(g *gateway, addresses []netip.Prefix, maxPending int, write fu
 		}
 		fam := &systemFamily{
 			netProto: netProto,
-			self:     tcpip.AddrFromSlice(self.AsSlice()), peer: tcpip.AddrFromSlice(peer.AsSlice()),
-			selfIP: self, peerIP: peer,
+			self:     tcpip.AddrFromSlice(self.AsSlice()), peer: tcpip.AddrFromSlice(peerIP.AsSlice()),
+			selfIP: self, peerIP: peerIP,
 			port: lp.Port(), ln: ln, byPort: map[uint16]*systemFlow{},
 		}
 		m.fams[i] = fam

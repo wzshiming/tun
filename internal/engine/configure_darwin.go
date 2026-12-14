@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"golang.org/x/net/route"
+
+	"github.com/wzshiming/tun/internal/peer"
 	"golang.org/x/sys/unix"
 
 	"github.com/wzshiming/tun/internal/routesock"
@@ -41,7 +43,7 @@ func steps(t tools, name string, cfg Config) ([]step, error) {
 		ss = append(ss, step{argv: argv, v6: v6})
 	}
 	if a4.IsValid() {
-		add(false, t.ifconfig, name, "inet", a4.String(), a4.Addr().String(), "alias")
+		add(false, t.ifconfig, name, "inet", a4.String(), utunDest(a4).String(), "alias")
 	}
 	if a6.IsValid() {
 		add(true, t.ifconfig, name, "inet6", a6.String(), "alias")
@@ -204,6 +206,15 @@ var hasScopedDefault = func(def gatewayRoute) bool {
 	return false
 }
 
+// utunDest returns the destination of the IPv4 address p of a utun, a point-to-point interface: the peer of p, which the TUN then routes,
+// as macOS routes no subnet of a point-to-point address; or p's own address without a peer.
+func utunDest(p netip.Prefix) netip.Addr {
+	if dest := peer.Of(p); dest.IsValid() {
+		return dest
+	}
+	return p.Addr()
+}
+
 // liveOpsOf returns the commands, carried out with run, that change the configuration of the TUN name opened as base.
 func liveOpsOf(t tools, name string, _ int, base Config, run runFunc) liveOps {
 	return liveOps{
@@ -213,7 +224,7 @@ func liveOpsOf(t tools, name string, _ int, base Config, run runFunc) liveOps {
 		address: func(ctx context.Context, add bool, p netip.Prefix, _ Config) error {
 			switch {
 			case add && p.Addr().Is4():
-				return run(ctx, []string{t.ifconfig, name, "inet", p.String(), p.Addr().String(), "alias"})
+				return run(ctx, []string{t.ifconfig, name, "inet", p.String(), utunDest(p).String(), "alias"})
 			case add:
 				return run(ctx, []string{t.ifconfig, name, "inet6", p.String(), "alias"})
 			case p.Addr().Is4():

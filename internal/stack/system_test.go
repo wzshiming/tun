@@ -15,25 +15,9 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 
 	"github.com/wzshiming/netflow"
-)
 
-func TestPeerAddr(t *testing.T) {
-	for _, tt := range []struct{ prefix, want string }{
-		{"198.18.0.1/30", "198.18.0.2"},
-		{"198.18.0.2/30", "198.18.0.1"},
-		{"10.0.0.254/24", "10.0.0.253"},
-		{"10.0.0.0/31", "10.0.0.1"},
-		{"10.0.0.1/31", "10.0.0.0"},
-		{"fd00::1/64", "fd00::2"},
-		{"fd00::ffff:ffff:ffff:ffff/64", "fd00::ffff:ffff:ffff:fffe"},
-		{"10.0.0.1/32", "invalid IP"},
-		{"fd00::1/128", "invalid IP"},
-	} {
-		if got := peerAddr(netip.MustParsePrefix(tt.prefix)); got.String() != tt.want {
-			t.Errorf("peerAddr(%s) = %v, want %s", tt.prefix, got, tt.want)
-		}
-	}
-}
+	"github.com/wzshiming/tun/internal/peer"
+)
 
 func TestSystemFamilyAllocTakesTheNextFreePortAndFailsWhenAllAreTaken(t *testing.T) {
 	fam := &systemFamily{byPort: map[uint16]*systemFlow{}}
@@ -186,14 +170,13 @@ func TestMixedServesTCPWithTheSystemsConn(t *testing.T) {
 				t.Errorf("conn RemoteAddr = %s, want the client %s", got, want)
 			}
 			// The system's own conn is from the peer of the device's address.
-			peer, _ := netip.ParseAddrPort(sc.Conn.RemoteAddr().String())
-			if want := peerAddr(testAddresses[0]); netip.MustParseAddrPort(target).Addr().Is6() {
-				want = peerAddr(testAddresses[1])
-				if peer.Addr() != want {
-					t.Errorf("system's conn is from %v, want the peer %v", peer, want)
-				}
-			} else if peer.Addr() != want {
-				t.Errorf("system's conn is from %v, want the peer %v", peer, want)
+			from, _ := netip.ParseAddrPort(sc.Conn.RemoteAddr().String())
+			want := peer.Of(testAddresses[0])
+			if netip.MustParseAddrPort(target).Addr().Is6() {
+				want = peer.Of(testAddresses[1])
+			}
+			if from.Addr() != want {
+				t.Errorf("system's conn is from %v, want the peer %v", from, want)
 			}
 		})
 	}
