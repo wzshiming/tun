@@ -12,10 +12,10 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/wzshiming/netflow/defaultroute"
+	"github.com/wzshiming/netflow/defaultroute/netlink"
 	"github.com/wzshiming/netflow/netset"
 	"github.com/wzshiming/tun/bypass"
 	"github.com/wzshiming/tun/internal/hook"
-	"github.com/wzshiming/tun/internal/netlink"
 )
 
 // watchChildEnv marks the copy of the test binary that TestE2ERootBypassWatchFollowsDefaultRouteChange runs in a new network namespace.

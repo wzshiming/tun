@@ -6,8 +6,8 @@ github.com/wzshiming/elevate v0.0.0-20261212132807-6f1572b7a545 h1:vy+m7ci3blNBa
 github.com/wzshiming/elevate v0.0.0-20261212132807-6f1572b7a545/go.mod h1:iSn1wBBj9fcPbshQaEAOUiSpBvWKz3pxfwLTVX7VuA0=
 github.com/wzshiming/netflow v0.0.0-20261214081142-88c07b19198b h1:P2XEk0LPKN3CQ9PpSwjym5zmKgEt0h0nboV9EPIrDXw=
 github.com/wzshiming/netflow v0.0.0-20261214081142-88c07b19198b/go.mod h1:G8EXTht7QWHqM3hnAQZK4lDSZKCJpOiYaeJtYbPEh74=
-github.com/wzshiming/netflow/defaultroute v0.0.0-20261214072410-e0712c84e015 h1:d6O3/EpQmvmYjm5XjknKgJFQHCFTFEEn27+/d+511rw=
-github.com/wzshiming/netflow/defaultroute v0.0.0-20261214072410-e0712c84e015/go.mod h1:XRzN8viykPxXv/aM74+8ibkY3O/UN0W1say9pwZuUS4=
+github.com/wzshiming/netflow/defaultroute v0.0.0-20261214083439-13d5704fccdb h1:Pr/++ze0Nkt09rqYbbU+AQHLkOVHPSjswL1RlvePlhM=
+github.com/wzshiming/netflow/defaultroute v0.0.0-20261214083439-13d5704fccdb/go.mod h1:sihNw8XpCRE372tS7NK3WabyjcrejgxAI4lvaTBf2sw=
 github.com/wzshiming/netflow/netset v0.0.0-20261214073550-19e61a677941 h1:iZRS1dlql1sYajRXcQsyffIH+L4U/DdP3qwgSCiQTgk=
 github.com/wzshiming/netflow/netset v0.0.0-20261214073550-19e61a677941/go.mod h1:0bB53bvSuBzNihkKmqYm5mBs+ZM2To5ROPIPmt9b6FQ=
 github.com/wzshiming/sni v0.0.10 h1:xEMuP6p8uDYuHvRcA7xwf3C/5XcAlzgIZBi3nVDOhNA=

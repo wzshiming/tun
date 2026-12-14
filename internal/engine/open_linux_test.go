@@ -15,8 +15,8 @@ import (
 	"github.com/wzshiming/elevate"
 	"github.com/wzshiming/netflow/netset"
 
+	"github.com/wzshiming/netflow/defaultroute/netlink"
 	"github.com/wzshiming/tun/internal/hook"
-	"github.com/wzshiming/tun/internal/netlink"
 )
 
 // helperChildEnv marks the copy of the test binary that TestOpenHelperStaysUntilClose runs in a new network namespace.

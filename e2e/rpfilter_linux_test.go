@@ -15,11 +15,11 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/wzshiming/netflow"
+	"github.com/wzshiming/netflow/defaultroute/netlink"
 	"github.com/wzshiming/netflow/handler/tcp"
 	"github.com/wzshiming/tun"
 	"github.com/wzshiming/tun/bypass"
 	"github.com/wzshiming/tun/internal/hook"
-	"github.com/wzshiming/tun/internal/netlink"
 	"github.com/wzshiming/tun/internal/stack"
 )
 
