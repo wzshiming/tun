@@ -22,6 +22,8 @@ Captures a machine's IP traffic into a TUN device for your program to serve flow
 `mixed` rewrites each TCP connection into one from a peer address of the TUN's subnet to its own listener, so the handler gets a conn of package `net` and the system's congestion control, buffers and offloads; the handler still answers each flow before the system sees its SYN.
 A family whose subnet has no address besides the TUN's own, a /32 or /128, stays on gVisor.
 
+On Linux, where the TUN carries a virtio-net header (`IFF_VNET_HDR`), both stacks exchange segmentation offloads with the kernel: gVisor sends TCP segments of up to 64 KiB for the kernel to cut (GSO), takes the kernel's large TCP segments whole instead of cutting them, without checking checksums the kernel vouched for, and `mixed` passes the system's large segments between it and gVisor without cutting them.
+
 ## License
 
 Licensed under the MIT License. See [LICENSE](./LICENSE) for the full license text.

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"gvisor.dev/gvisor/pkg/tcpip"
+	"gvisor.dev/gvisor/pkg/tcpip/checksum"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 
 	"github.com/wzshiming/netflow"
@@ -197,7 +198,8 @@ const (
 )
 
 // route decides what becomes of packet, a packet read from the device: a TCP segment of a family it holds is rewritten in place for the system or back to the client, or it starts a flow, or is dropped.
-func (m *systemTCP) route(packet []byte) systemVerdict {
+// partial says the TCP checksum of packet is the partial one the kernel completes, the sum of the pseudo-header alone, which the ports do not enter.
+func (m *systemTCP) route(packet []byte, partial bool) systemVerdict {
 	var (
 		fam      *systemFamily
 		segment  header.TCP
@@ -230,7 +232,7 @@ func (m *systemTCP) route(packet []byte) systemVerdict {
 		return dropped
 	}
 	setSrc := func(a tcpip.Address) {
-		segment.UpdateChecksumPseudoHeaderAddress(src, a, true)
+		segment.UpdateChecksumPseudoHeaderAddress(src, a, !partial)
 		if ip4 != nil {
 			ip4.SetSourceAddressWithChecksumUpdate(a)
 		} else {
@@ -238,7 +240,7 @@ func (m *systemTCP) route(packet []byte) systemVerdict {
 		}
 	}
 	setDst := func(a tcpip.Address) {
-		segment.UpdateChecksumPseudoHeaderAddress(dst, a, true)
+		segment.UpdateChecksumPseudoHeaderAddress(dst, a, !partial)
 		if ip4 != nil {
 			ip4.SetDestinationAddressWithChecksumUpdate(a)
 		} else {
@@ -256,8 +258,7 @@ func (m *systemTCP) route(packet []byte) systemVerdict {
 		}
 		setSrc(addrOf(f.key.target.Addr()))
 		setDst(addrOf(f.key.client.Addr()))
-		segment.SetSourcePortWithChecksumUpdate(f.key.target.Port())
-		segment.SetDestinationPortWithChecksumUpdate(f.key.client.Port())
+		setPorts(segment, f.key.target.Port(), f.key.client.Port(), partial)
 		return toDevice
 	}
 
@@ -274,7 +275,7 @@ func (m *systemTCP) route(packet []byte) systemVerdict {
 	if f == nil {
 		var reset bool
 		if syn {
-			reset = m.open(key, fam, packet)
+			reset = m.open(key, fam, completed(packet, partial))
 		} else {
 			reset = flags&header.TCPFlagRst == 0
 		}
@@ -286,7 +287,7 @@ func (m *systemTCP) route(packet []byte) systemVerdict {
 	}
 	if !f.forward {
 		if syn {
-			f.syn = bytes.Clone(packet)
+			f.syn = completed(packet, partial)
 		}
 		m.mu.Unlock()
 		return dropped
@@ -295,9 +296,40 @@ func (m *systemTCP) route(packet []byte) systemVerdict {
 	m.mu.Unlock()
 	setSrc(fam.peer)
 	setDst(fam.self)
-	segment.SetSourcePortWithChecksumUpdate(port)
-	segment.SetDestinationPortWithChecksumUpdate(fam.port)
+	setPorts(segment, port, fam.port, partial)
 	return toDevice
+}
+
+// setPorts sets the ports of segment, updating its checksum unless partial, as the ports do not enter a partial one.
+func setPorts(segment header.TCP, src, dst uint16, partial bool) {
+	if partial {
+		segment.SetSourcePort(src)
+		segment.SetDestinationPort(dst)
+		return
+	}
+	segment.SetSourcePortWithChecksumUpdate(src)
+	segment.SetDestinationPortWithChecksumUpdate(dst)
+}
+
+// completed returns a copy of packet, a TCP segment from its IP header on, with its checksum completed if partial; the SYNs a flow keeps are, as they go on to the system or into an ICMP error alone.
+func completed(packet []byte, partial bool) []byte {
+	packet = bytes.Clone(packet)
+	if !partial {
+		return packet
+	}
+	var segment header.TCP
+	var src, dst tcpip.Address
+	if header.IPVersion(packet) == header.IPv4Version {
+		ip := header.IPv4(packet)
+		segment, src, dst = ip.Payload(), ip.SourceAddress(), ip.DestinationAddress()
+	} else {
+		ip := header.IPv6(packet)
+		segment, src, dst = ip.Payload(), ip.SourceAddress(), ip.DestinationAddress()
+	}
+	segment.SetChecksum(0)
+	xsum := header.PseudoHeaderChecksum(header.TCPProtocolNumber, src, dst, uint16(len(segment)))
+	segment.SetChecksum(^checksum.Checksum(segment, xsum))
+	return packet
 }
 
 // open starts the flow of a connection the client opens with syn, with m.mu held; it reports whether the client is to be reset instead.
@@ -321,7 +353,7 @@ func (m *systemTCP) open(key systemKey, fam *systemFamily, syn []byte) (reset bo
 	if !m.g.start() {
 		return true
 	}
-	f := &systemFlow{key: key, fam: fam, port: port, syn: bytes.Clone(syn), pending: true, conns: make(chan net.Conn, 1)}
+	f := &systemFlow{key: key, fam: fam, port: port, syn: syn, pending: true, conns: make(chan net.Conn, 1)}
 	m.flows[key], fam.byPort[port] = f, f
 	m.pending++
 	go m.serve(f)
@@ -425,7 +457,7 @@ func (m *systemTCP) accept(f *systemFlow) (net.Conn, error) {
 	}
 	packet := make([]byte, offset+len(syn))
 	copy(packet[offset:], syn)
-	if m.route(packet[offset:]) == toDevice {
+	if m.route(packet[offset:], false) == toDevice {
 		if err := m.write([][]byte{packet}); err != nil {
 			m.g.logf("%s -> tcp %s: failed to pass the SYN on to the system: %v", f.key.client, f.key.target, err)
 		}
