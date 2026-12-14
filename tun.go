@@ -198,6 +198,25 @@ func Clean(ctx context.Context, cfg Config) error {
 	return engine.Clean(ctx, engineConfig(cfg))
 }
 
+// Stack chooses what terminates the TCP connections of Serve.
+type Stack = stack.Stack
+
+const (
+	// StackGVisor terminates every flow, TCP, UDP and ICMP, in a gVisor netstack.
+	StackGVisor = stack.StackGVisor
+	// StackMixed hands each TCP connection to the TCP of the system and terminates UDP and ICMP in the gVisor netstack.
+	// The TCP of the system is faster, and its conns are those of package net, with the system's congestion control, buffers and offloads.
+	//
+	// Serve listens on the device's address of each family whose subnet holds another address, the peer: the one after the device's, or else the one before.
+	// Each connection a client opens is rewritten into one from the peer, at a port of its own, to that listener, and the system's segments back; the device routes the peer, so they come back through it.
+	// The SYN waits until the handler answers the flow: accepting it passes the SYN on to the system, refusing it answers the client as StackGVisor does.
+	// A family whose subnet holds no other address, a /32 or a /128, is left to gVisor, as is IPv6 TCP behind an extension header; an IPv4 fragment of TCP is dropped.
+	// The port of a connection stays taken for two minutes once its flow is over, so a family serves at most 64512 connections opened within two minutes.
+	// Serve keeps the addresses it started with: Reconfigure changing them leaves the TCP of the new ones unserved.
+	// On Windows, Open adds a firewall rule that lets TCP in from the peer of each address to the address, which closing the Device removes, and Reconfigure follows.
+	StackMixed = stack.StackMixed
+)
+
 // Options tunes Serve.
 type Options struct {
 	// MTU is the link MTU of the stack; 0 takes the device's.
@@ -219,6 +238,10 @@ type Options struct {
 	MaxTCPHandshakes int
 	// LinkQueueLen is how many packets the stack holds for the device to write; a packet beyond it is dropped. 0 means 1024.
 	LinkQueueLen int
+	// Stack chooses what terminates the TCP connections: StackGVisor, which the empty Stack means, or StackMixed.
+	Stack Stack
+	// Addresses are the device's own addresses with their subnets, which StackMixed needs; nil takes those the *Device of Open holds when Serve starts.
+	Addresses []netip.Prefix
 	// Logger reports what Serve does to a flow on its own, a TCP flow it rejects as left unanswered or a session it ends for one more, and what fails;
 	// a *log.Logger is one, and nil, a nil *log.Logger included, logs with log.Default, as netflow's do.
 	Logger flowlog.Logger
@@ -231,5 +254,10 @@ type Options struct {
 // d is any TUN of wireguard-go's package tun: the *Device of Open is one, and so is a TUN that something else opened and routes to,
 // such as the descriptor of Android's VpnService or of a network namespace, which wireguard-go's CreateUnmonitoredTUNFromFD takes.
 func Serve(ctx context.Context, d wgtun.Device, handler netflow.Handler, opts Options) error {
+	if opts.Stack == StackMixed && opts.Addresses == nil {
+		if dev, ok := d.(*Device); ok {
+			opts.Addresses = dev.Config().Addresses
+		}
+	}
 	return stack.Serve(ctx, d, handler, stack.Options(opts))
 }

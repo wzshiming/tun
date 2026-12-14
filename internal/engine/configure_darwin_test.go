@@ -27,6 +27,9 @@ func ttCommandTable(a4, a6 netip.Prefix, v4, v6 []netip.Prefix, add func(isV6 bo
 		add(true, ttTools.ifconfig, ttIfName, "inet6", ttWithLen(a6), "alias")
 	}
 	add(false, ttTools.ifconfig, ttIfName, "up")
+	if a4.IsValid() && a4.Bits() < 32 {
+		add(false, ttTools.route, "-n", "add", "-inet", a4.Masked().String(), "-interface", ttIfName)
+	}
 	for _, p := range v4 {
 		add(false, ttTools.route, "-n", "add", "-inet", p.String(), "-interface", ttIfName)
 	}
@@ -125,5 +128,17 @@ func TestConfigureEnsuresScopedDefaultRouteOnDarwin(t *testing.T) {
 				t.Errorf("runOutput calls (%d):\n%s\nwant one:\n%s", len(calls), ttLines(calls), ttLines([][]string{get}))
 			}
 		})
+	}
+}
+
+func TestPeerSubnetIsTheSubnetOfAnIPv4AddressWithAPeer(t *testing.T) {
+	for _, tt := range []struct{ addr, want string }{
+		{"198.18.0.1/30", "198.18.0.0/30"},
+		{"10.0.0.1/31", "10.0.0.0/31"},
+		{"10.0.0.1/32", "invalid Prefix"},
+	} {
+		if got, _ := peerSubnet(netip.MustParsePrefix(tt.addr)); got.String() != tt.want {
+			t.Errorf("peerSubnet(%s) = %v, want %s", tt.addr, got, tt.want)
+		}
 	}
 }

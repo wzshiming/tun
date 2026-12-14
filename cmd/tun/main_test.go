@@ -257,3 +257,15 @@ func TestMainHasTheGUIDFlagOnWindowsAlone(t *testing.T) {
 		t.Errorf("main -guid={6BA7B810-9DAD-11D1-80B4-00C04FD430C8} parsed up to %s on %s, want no such flag", testStopFlag, runtime.GOOS)
 	}
 }
+
+func TestMainAcceptsTheStackFlag(t *testing.T) {
+	for _, arg := range []string{"-stack=gvisor", "-stack=mixed"} {
+		if code, stderr := testRunMain(t, arg); code != testStopExitCode {
+			t.Errorf("main %s exited %d with stderr %q, want the flag accepted", arg, code, stderr)
+		}
+	}
+	code, stderr := testRunMain(t, "-stack=kernel")
+	if want := `unknown stack "kernel"`; code == testStopExitCode || !strings.Contains(stderr, want) {
+		t.Errorf("main -stack=kernel exited %d with stderr %q, want it rejected with %q", code, stderr, want)
+	}
+}

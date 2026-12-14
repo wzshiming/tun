@@ -39,6 +39,8 @@ type Options struct {
 	SessionQueueLen   int
 	MaxTCPHandshakes  int
 	LinkQueueLen      int
+	Stack             Stack
+	Addresses         []netip.Prefix
 	Logger            flowlog.Logger
 }
 
@@ -91,6 +93,12 @@ func (o Options) keepAliveInterval() time.Duration {
 // A nil handler refuses every flow: TCP with a reset, UDP with ICMP port unreachable, ICMP echo with silence.
 // Before returning it closes the conns still accepted and waits for every ServeFlow to return.
 func Serve(ctx context.Context, dev wgtun.Device, handler netflow.Handler, opts Options) error {
+	switch opts.Stack {
+	case "", StackGVisor, StackMixed:
+	default:
+		dev.Close()
+		return fmt.Errorf("stack: unknown stack %q", opts.Stack)
+	}
 	opts.Logger = flowlog.OrDefault(opts.Logger)
 	// The event goroutines of a native device block once its Events buffer is full.
 	stopEvents := make(chan struct{})
@@ -130,10 +138,27 @@ func Serve(ctx context.Context, dev wgtun.Device, handler netflow.Handler, opts 
 	// An update of the MTU between newStack reading it and now went by.
 	followMTU()
 
+	// Both pumps and the flows of the system's TCP write to dev, one at a time.
+	var writeMu sync.Mutex
+	write := func(bufs [][]byte) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_, err := dev.Write(bufs, offset)
+		return err
+	}
+	var sys *systemTCP
+	if opts.Stack == StackMixed {
+		if sys, err = newSystemTCP(g, opts.Addresses, opts.maxTCPHandshakes(), write); err != nil {
+			s.Destroy()
+			dev.Close()
+			return err
+		}
+	}
+
 	readErr := make(chan error, 1)
 	var pumps sync.WaitGroup
-	pumps.Go(func() { readErr <- readPackets(dev, ep) })
-	pumps.Go(func() { writePackets(runCtx, dev, ep, opts.logf) })
+	pumps.Go(func() { readErr <- readPackets(dev, ep, sys, write, opts.logf) })
+	pumps.Go(func() { writePackets(runCtx, dev, ep, write, opts.logf) })
 	select {
 	case <-ctx.Done():
 	case err = <-readErr:
@@ -149,6 +174,9 @@ func Serve(ctx context.Context, dev wgtun.Device, handler netflow.Handler, opts 
 	dev.Close()
 	pumps.Wait()
 	g.stop()
+	if sys != nil {
+		sys.stop()
+	}
 	s.RemoveNIC(nicID)
 	s.Close()
 	g.abortUntilDrained(s)

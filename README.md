@@ -10,6 +10,18 @@ Captures a machine's IP traffic into a TUN device for your program to serve flow
 | Linux | `/dev/net/tun` | configured over netlink; the capture routes live in a table of their own, which policy rules send what the main table's default would route to |
 | Windows | `wintun` | [Wintun](https://www.wintun.net) is embedded in the binary |
 
+## Stacks
+
+`Serve` terminates the captured flows in one of two ways, chosen with `Options.Stack` (`-stack` of `cmd/tun`):
+
+| | TCP | UDP and ICMP |
+| --- | --- | --- |
+| `gvisor` (default) | gVisor netstack | gVisor netstack |
+| `mixed` | the system's TCP, through a listener on the TUN's address | gVisor netstack |
+
+`mixed` rewrites each TCP connection into one from a peer address of the TUN's subnet to its own listener, so the handler gets a conn of package `net` and the system's congestion control, buffers and offloads; the handler still answers each flow before the system sees its SYN.
+A family whose subnet has no address besides the TUN's own, a /32 or /128, stays on gVisor.
+
 ## License
 
 Licensed under the MIT License. See [LICENSE](./LICENSE) for the full license text.
