@@ -4,7 +4,7 @@
 // Package github.com/wzshiming/tun/elevated opens it from a process without them, prompting for them.
 // A netflow.ServeMux dispatches the flows by network and destination to the handlers of its packages handler/tcp, handler/udp, handler/dns and handler/icmp, or to handlers of the caller.
 // The connections a handler opens have to stay off the TUN: package bypass opens them.
-// Rules of package rule of netflow, written as those of package github.com/wzshiming/tproxy, decide which flows the handler is handed, which are let through to their destination and which are refused, see Options.Rules.
+// Rules of package github.com/wzshiming/netflow/rule, which tproxy takes as well, decide which flows the handler is handed, which are let through to their destination and which are refused, see Options.Rules.
 package tun
 
 import (

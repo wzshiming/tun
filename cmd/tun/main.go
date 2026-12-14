@@ -1,7 +1,7 @@
 // Command tun captures the system's traffic into a TUN device, forwards every
 // flow directly through the physical interface and logs it.
 // It serves a page saying ready over HTTP at port 80, or that of -ready-port, of the address next to each of the device's, by default http://198.18.0.2/ and http://[fd00:6a77:7761::2]/, which answers once the device captures and the flows are served.
-// The -rule flags, those of tproxy, decide which flows are relayed by the handler, which are let through directly and which are refused.
+// The -rule flags, the rules of package rule of netflow, which tproxy takes as well, decide which flows are relayed by the handler, which are let through directly and which are refused.
 package main
 
 import (
@@ -15,7 +15,6 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
-	"slices"
 	"strings"
 	"syscall"
 
@@ -86,7 +85,7 @@ func main() {
 		flag.StringVar(&cfg.Windows.GUID, "guid", cfg.Windows.GUID, "GUID of the Wintun adapter (default derived from -name)")
 	}
 	rules := &flags.List[rule.Rule]{Parse: rule.Parse}
-	flag.Var(rules, "rule", "a rule of what becomes of the TCP and UDP flows the TUN captures, repeatable, as tproxy writes them: [NAME=][capture:|pass:|reject:][tcp|udp|PROTOCOL|tcp:unknown|udp:unknown][->DESTINATIONS][<-SOURCES], "+
+	flag.Var(rules, "rule", "a rule of what becomes of the TCP and UDP flows the TUN captures, repeatable, written as rule.Parse of netflow reads them, as tproxy takes them: [NAME=][capture:|pass:|reject:][tcp|udp|PROTOCOL|tcp:unknown|udp:unknown][->DESTINATIONS][<-SOURCES], "+
 		"NAME of a capture rule made of lower-case letters, digits, - and _ starting with a letter, both networks without tcp or udp, "+
 		"PROTOCOL one of tls, http, http2, ssh, socks4 and socks5 over TCP, or quic over UDP, told by what the client sends first, or unknown for none of them, "+
 		"DESTINATIONS a comma-separated list of networks, domains, ports, or networks and domains with their port: "+
@@ -224,18 +223,8 @@ func checkRules(fs *flag.FlagSet, opts tun.Options) error {
 	if err := flags.CheckSets(opts.Rules, opts.Sets); err != nil {
 		return err
 	}
-	var dns []string
-	fs.Visit(func(f *flag.Flag) {
-		if strings.HasPrefix(f.Name, "dns") {
-			dns = append(dns, "-"+f.Name)
-		}
-	})
-	captures := slices.ContainsFunc(opts.Rules, func(r rule.Rule) bool {
-		return r.Action == rule.Capture && r.Network.Matches(rule.UDP) &&
-			(len(r.Ports) == 0 || slices.ContainsFunc(r.Ports, func(p rule.PortRange) bool { return p.Contains(53) }))
-	})
-	if len(dns) != 0 && !captures {
-		return fmt.Errorf("%s apply to the DNS queries the rules capture, and no rule captures those over UDP: add -rule 'udp->53' before the others", strings.Join(dns, ", "))
+	if err := flags.CheckDNS(fs, opts.Rules, ""); err != nil {
+		return err
 	}
 	return nil
 }
