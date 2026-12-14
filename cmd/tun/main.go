@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/wzshiming/netflow/flags"
 	"github.com/wzshiming/netflow/netset"
 	"github.com/wzshiming/netflow/relay"
 	"github.com/wzshiming/tun"
@@ -79,7 +80,7 @@ func main() {
 		flag.StringVar(&cfg.Windows.GUID, "guid", cfg.Windows.GUID, "GUID of the Wintun adapter (default derived from -name)")
 	}
 	s.relay.ICMP = true
-	relayFlags(flag.CommandLine, &s.relay)
+	flags.Relay(flag.CommandLine, &s.relay)
 	flag.DurationVar(&s.serve.AnswerTimeout, "answer-timeout", 0, "how long a TCP connection may wait for its target to be dialled (0 means 30s)")
 	flag.DurationVar(&s.serve.KeepAliveIdle, "tcp-keepalive-idle", 0, "how long a TCP client may stay silent before it is sent keepalive probes (0 means 60s)")
 	flag.DurationVar(&s.serve.KeepAliveInterval, "tcp-keepalive-interval", 0, "time between TCP keepalive probes (0 means 15s)")

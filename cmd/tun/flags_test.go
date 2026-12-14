@@ -13,12 +13,12 @@ import (
 	"log"
 	"net"
 	"net/netip"
-	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/wzshiming/netflow"
+	"github.com/wzshiming/netflow/flags"
 	"github.com/wzshiming/netflow/flowtest"
 	"github.com/wzshiming/netflow/relay"
 	"golang.org/x/net/dns/dnsmessage"
@@ -60,55 +60,6 @@ func TestPrefixListDefaultsUntilAFlagSetsIt(t *testing.T) {
 	}
 }
 
-func TestRelayFlags(t *testing.T) {
-	parse := func(icmp bool, args ...string) (relay.Config, error) {
-		c := relay.Config{ICMP: icmp}
-		fs := flag.NewFlagSet("test", flag.ContinueOnError)
-		fs.SetOutput(io.Discard)
-		relayFlags(fs, &c)
-		return c, fs.Parse(args)
-	}
-	c, err := parse(false)
-	if err != nil || c.ReadyPort != 80 || !c.ResetOnChange || c.DNS != nil {
-		t.Fatalf("defaults = %+v, %v; want ReadyPort 80, ResetOnChange and no DNS", c, err)
-	}
-	c, err = parse(true, "-dns=192.0.2.53:53", "-dns=[2001:db8::53]:5353", "-ready-port=0", "-reset-on-change=false", "-udp-idle=5s", "-icmp-idle=2s")
-	if err != nil || !slices.Equal(c.DNS, []string{"192.0.2.53:53", "[2001:db8::53]:5353"}) || c.ReadyPort != 0 || c.ResetOnChange || c.UDPIdle != 5*time.Second || c.ICMPIdle != 2*time.Second {
-		t.Fatalf("parsed %+v, %v", c, err)
-	}
-	if len(c.DNSMiddleware) != 0 {
-		t.Fatalf("parsed %+v, want no DNS filter by default", c)
-	}
-	c, err = parse(false, "-dns-filter-ipv4", "-dns-filter-ipv6")
-	if err != nil || len(c.DNSMiddleware) != 2 {
-		t.Fatalf("parsed %+v, %v; want both DNS filters", c, err)
-	}
-	c, err = parse(false, "-dns-filter-ipv6", "-dns-filter-ipv6", "-dns-filter-ipv4", "-dns-filter-ipv4=false")
-	if err != nil || len(c.DNSMiddleware) != 1 {
-		t.Fatalf("parsed %+v, %v; want the IPv6 filter alone", c, err)
-	}
-	if c.Sniff || c.SniffTimeout != 0 {
-		t.Fatalf("parsed %+v, want no sniffing by default", c)
-	}
-	c, err = parse(false, "-sniff", "-sniff-timeout=1s")
-	if err != nil || !c.Sniff || c.SniffTimeout != time.Second {
-		t.Fatalf("parsed %+v, %v; want sniffing for 1s", c, err)
-	}
-	for _, value := range []string{"1.1.1.1", "1.1.1.1:", ":53", "1.1.1.1:domain", "1.1.1.1:70000"} {
-		if _, err := parse(false, "-dns="+value); err == nil {
-			t.Errorf("-dns=%s accepted", value)
-		}
-	}
-	for _, value := range []string{"-1", "65536", "x"} {
-		if _, err := parse(false, "-ready-port="+value); err == nil {
-			t.Errorf("-ready-port=%s accepted", value)
-		}
-	}
-	if _, err := parse(false, "-icmp-idle=1s"); err == nil {
-		t.Error("-icmp-idle defined without ICMP")
-	}
-}
-
 // TestDNSFilterFlagFiltersDNS sends a TCP AAAA query through the handler of the flags: with -dns-filter-ipv6 the filter answers it without an address and asks no server, without it the upstream is dialled.
 func TestDNSFilterFlagFiltersDNS(t *testing.T) {
 	for _, filter := range []bool{false, true} {
@@ -119,7 +70,7 @@ func TestDNSFilterFlagFiltersDNS(t *testing.T) {
 		}
 		c := relay.Config{Logger: log.New(io.Discard, "", 0)}
 		fs := flag.NewFlagSet("test", flag.ContinueOnError)
-		relayFlags(fs, &c)
+		flags.Relay(fs, &c)
 		if err := fs.Parse([]string{fmt.Sprintf("-dns-filter-ipv6=%t", filter)}); err != nil {
 			t.Fatal(err)
 		}
@@ -178,7 +129,7 @@ func TestSniffFlagCarriesTheDomainToTheDial(t *testing.T) {
 		}
 		c := relay.Config{Logger: log.New(io.Discard, "", 0)}
 		fs := flag.NewFlagSet("test", flag.ContinueOnError)
-		relayFlags(fs, &c)
+		flags.Relay(fs, &c)
 		if err := fs.Parse([]string{fmt.Sprintf("-sniff=%t", sniffing)}); err != nil {
 			t.Fatal(err)
 		}
