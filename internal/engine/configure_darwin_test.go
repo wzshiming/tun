@@ -21,12 +21,15 @@ var ttWithoutTool = []struct {
 // ttCommandTable adds darwin's commands for a4, a6 and the IPv4 and IPv6 capture routes v4 and v6.
 func ttCommandTable(a4, a6 netip.Prefix, v4, v6 []netip.Prefix, add func(isV6 bool, argv ...string)) {
 	if a4.IsValid() {
-		add(false, ttTools.ifconfig, ttIfName, "inet", ttWithLen(a4), utunDest(a4).String(), "alias")
+		add(false, ttTools.ifconfig, ttIfName, "inet", ttWithLen(a4), a4.Addr().String(), "alias")
 	}
 	if a6.IsValid() {
 		add(true, ttTools.ifconfig, ttIfName, "inet6", ttWithLen(a6), "alias")
 	}
 	add(false, ttTools.ifconfig, ttIfName, "up")
+	if a4.IsValid() && a4.Bits() < 32 {
+		add(false, ttTools.route, "-n", "add", "-inet", a4.Masked().String(), "-interface", ttIfName)
+	}
 	for _, p := range v4 {
 		add(false, ttTools.route, "-n", "add", "-inet", p.String(), "-interface", ttIfName)
 	}
@@ -128,14 +131,14 @@ func TestConfigureEnsuresScopedDefaultRouteOnDarwin(t *testing.T) {
 	}
 }
 
-func TestUtunDestIsThePeerOfTheAddress(t *testing.T) {
+func TestPeerSubnetIsTheSubnetOfAnIPv4AddressWithAPeer(t *testing.T) {
 	for _, tt := range []struct{ addr, want string }{
-		{"198.18.0.1/30", "198.18.0.2"},
-		{"10.0.0.1/31", "10.0.0.0"},
-		{"10.0.0.1/32", "10.0.0.1"},
+		{"198.18.0.1/30", "198.18.0.0/30"},
+		{"10.0.0.1/31", "10.0.0.0/31"},
+		{"10.0.0.1/32", "invalid Prefix"},
 	} {
-		if got := utunDest(netip.MustParsePrefix(tt.addr)); got.String() != tt.want {
-			t.Errorf("utunDest(%s) = %v, want %s", tt.addr, got, tt.want)
+		if got, _ := peerSubnet(netip.MustParsePrefix(tt.addr)); got.String() != tt.want {
+			t.Errorf("peerSubnet(%s) = %v, want %s", tt.addr, got, tt.want)
 		}
 	}
 }

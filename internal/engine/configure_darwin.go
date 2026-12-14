@@ -43,12 +43,15 @@ func steps(t tools, name string, cfg Config) ([]step, error) {
 		ss = append(ss, step{argv: argv, v6: v6})
 	}
 	if a4.IsValid() {
-		add(false, t.ifconfig, name, "inet", a4.String(), utunDest(a4).String(), "alias")
+		add(false, t.ifconfig, name, "inet", a4.String(), a4.Addr().String(), "alias")
 	}
 	if a6.IsValid() {
 		add(true, t.ifconfig, name, "inet6", a6.String(), "alias")
 	}
 	add(false, t.ifconfig, name, "up")
+	if subnet, ok := peerSubnet(a4); ok {
+		add(false, routeArgv(t, name, cfg, true, subnet)...)
+	}
 	for _, p := range installRoutes(cfg) {
 		add(p.Addr().Is6(), routeArgv(t, name, cfg, true, p)...)
 	}
@@ -206,13 +209,14 @@ var hasScopedDefault = func(def gatewayRoute) bool {
 	return false
 }
 
-// utunDest returns the destination of the IPv4 address p of a utun, a point-to-point interface: the peer of p, which the TUN then routes,
-// as macOS routes no subnet of a point-to-point address; or p's own address without a peer.
-func utunDest(p netip.Prefix) netip.Addr {
-	if dest := peer.Of(p); dest.IsValid() {
-		return dest
+// peerSubnet returns the subnet of a4, an IPv4 address of the utun, unless it holds no peer.
+// A utun is point-to-point: macOS routes the destination of its address, which is the address itself so that the address reaches the TUN, and not its subnet,
+// which configure routes into the TUN apart, for the peer the mixed stack rewrites the system's TCP to and the rest of the subnet.
+func peerSubnet(a4 netip.Prefix) (netip.Prefix, bool) {
+	if !a4.IsValid() || !peer.Of(a4).IsValid() {
+		return netip.Prefix{}, false
 	}
-	return p.Addr()
+	return a4.Masked(), true
 }
 
 // liveOpsOf returns the commands, carried out with run, that change the configuration of the TUN name opened as base.
@@ -222,12 +226,20 @@ func liveOpsOf(t tools, name string, _ int, base Config, run runFunc) liveOps {
 			return run(ctx, []string{t.ifconfig, name, "mtu", strconv.Itoa(mtu)})
 		},
 		address: func(ctx context.Context, add bool, p netip.Prefix, _ Config) error {
+			subnet, routed := peerSubnet(p)
 			switch {
 			case add && p.Addr().Is4():
-				return run(ctx, []string{t.ifconfig, name, "inet", p.String(), utunDest(p).String(), "alias"})
+				if err := run(ctx, []string{t.ifconfig, name, "inet", p.String(), p.Addr().String(), "alias"}); err != nil || !routed {
+					return err
+				}
+				return run(ctx, routeArgv(t, name, base, true, subnet))
 			case add:
 				return run(ctx, []string{t.ifconfig, name, "inet6", p.String(), "alias"})
 			case p.Addr().Is4():
+				if routed {
+					// The route may be gone with an earlier failure; the address goes all the same.
+					run(ctx, routeArgv(t, name, base, false, subnet))
+				}
 				return run(ctx, []string{t.ifconfig, name, "inet", p.Addr().String(), "-alias"})
 			}
 			return run(ctx, []string{t.ifconfig, name, "inet6", p.Addr().String(), "-alias"})
