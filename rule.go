@@ -96,7 +96,7 @@ func ParseRule(s string) (Rule, error) {
 }
 
 // RuleName returns the Name of the rule that captured the flow of ctx, the ctx Serve hands the handler the flow with; empty when the rule has none.
-// A handler may serve the flows of its rules each in their own way: those of a rule named office through a proxy of the office, say. RuleMux dispatches them so.
+// A handler may serve the flows of its rules each in their own way: those of a rule named office through a proxy of the office, say. rule.Mux of netflow dispatches them so.
 func RuleName(ctx context.Context) string {
 	return rule.NameOf(ctx)
 }
