@@ -15,7 +15,7 @@ type Explanation struct {
 	Routes []netip.Prefix
 	// Rules tells whether Serve decides by rules: without Options.Rules it hands every flow to the handler, and Process is nil.
 	Rules bool
-	// Process are the rules Serve still decides the flows the routes take by, in order, see rule.Process of netflow: the routes take traffic by its destination alone, the rules decide the rest, its network, ports, sources, protocol and domain.
+	// Process are the rules Serve still decides the flows the routes take by, in order: the routes take traffic by its destination alone, the rules decide the rest, its network, ports, sources, protocol and domain.
 	// The rules that let through all the traffic to their destinations before the first rule that captures or rejects are left out, the destinations of RuleRoutes leave their traffic to the routes of the system; so are the rules after the last that captures or rejects, Serve lets through what no rule matches all the same.
 	// Nil when no rule captures or rejects.
 	Process []Rule
@@ -31,7 +31,7 @@ func Explain(cfg Config, opts Options) (Explanation, error) {
 		if err := rule.Check(opts.Rules, opts.Sets); err != nil {
 			return Explanation{}, fmt.Errorf("tun: %w", err)
 		}
-		e.Process = rule.Process(opts.Rules, false)
+		e.Process = processRules(opts.Rules)
 	}
 	return e, nil
 }
@@ -57,4 +57,30 @@ func (e Explanation) String() string {
 		fmt.Fprintf(&b, "  %s\n", r)
 	}
 	return b.String()
+}
+
+// processRules returns the rules Serve still decides the flows the routes take by, in their order, see Explanation.Process: the routes take the traffic by its destination address alone, see RuleRoutes.
+func processRules(rules []Rule) []Rule {
+	last := -1
+	for i, r := range rules {
+		if r.Action.Captures() {
+			last = i
+		}
+	}
+	var kept []Rule
+	capturing := false
+	for _, r := range rules[:last+1] {
+		capturing = capturing || r.Action.Captures()
+		if !capturing && passesAll(r) {
+			continue
+		}
+		kept = append(kept, r)
+	}
+	return kept
+}
+
+// passesAll reports whether r lets through all the traffic to its destinations, which rule.Routes of netflow leaves to the routes of the system: it lets traffic through and matches it by its destinations alone.
+func passesAll(r Rule) bool {
+	return r.Action == ActionPass && r.Network == AnyNetwork && r.Protocol == AnyProtocol && len(r.Domains) == 0 &&
+		len(r.Ports) == 0 && len(r.SourcePorts) == 0 && r.AnySource()
 }

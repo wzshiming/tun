@@ -63,3 +63,25 @@ func TestExplainRefuses(t *testing.T) {
 		t.Error("Explain of an MTU of 1 succeeded")
 	}
 }
+
+// TestProcessRules checks the rules the process decides by: none without a rule that captures or rejects, the rules after the last of them dropped, and the rules that pass all the traffic to their destinations dropped before the first, the routes leave that traffic out already.
+func TestProcessRules(t *testing.T) {
+	for _, c := range []struct {
+		rules []string
+		want  []string
+	}{
+		{nil, nil},
+		{[]string{"pass->10.0.0.0/8", "pass:udp"}, nil},
+		{[]string{"tcp"}, []string{"tcp"}},
+		{[]string{"pass->10.0.0.0/8", "pass:udp", "reject:quic", "pass->@reserved", "tcp", "pass:udp"}, []string{"pass:udp", "reject:quic", "pass->@reserved", "tcp"}},
+		{[]string{"pass->10.0.0.0/8:53", "capture"}, []string{"pass->10.0.0.0/8:53", "capture"}},
+	} {
+		var got []string
+		for _, r := range processRules(parseTestRules(t, c.rules...)) {
+			got = append(got, r.String())
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("processRules(%q) = %q, want %q", c.rules, got, c.want)
+		}
+	}
+}
