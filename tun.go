@@ -120,7 +120,7 @@ func DefaultRoutes(addresses []netip.Prefix) netset.Prefixes {
 	return netset.Families(addresses).Difference(DefaultExclude())
 }
 
-// RuleRoutes returns the routes of a TUN of addresses that takes the destinations rules decide, the sets they name those of sets: those of DefaultRoutes that rule.Routes of netflow routes for them,
+// RuleRoutes returns the routes of a TUN of addresses that takes the destinations rules decide, the sets they name those of sets: those of DefaultRoutes that the rules route,
 // every destination a rule that captures or rejects may match, but those an earlier rule lets through whatever the traffic to them is, which stay with the routes of the system, as "pass->@reserved" keeps the reserved blocks.
 // Serve with the same Options.Rules decides then the flows the routes take, by what else the rules match: their network, ports, sources, protocol and domain.
 // Without rules it is DefaultRoutes, as Serve hands every flow to the handler without them.
@@ -129,7 +129,7 @@ func RuleRoutes(addresses []netip.Prefix, rules []Rule, sets Sets) netset.Prefix
 	if len(rules) == 0 {
 		return routes
 	}
-	return routes.Intersection(rule.Routes(rules, sets))
+	return routes.Intersection(ruleRoutes(rules, sets))
 }
 
 // DefaultExclude returns the set of the destinations no route reaches: 127.0.0.0/8, 169.254.0.0/16, 224.0.0.0/3, ::/8, fe80::/10 and ff00::/8,
