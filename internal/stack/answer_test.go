@@ -94,7 +94,7 @@ func TestAnswerTimeoutEndsServeFlowContext(t *testing.T) {
 func TestFlowAcceptAfterAnswerTimeoutErrors(t *testing.T) {
 	env, calls := answerServe(t, answerNever)
 	answerDialRefused(t, env)
-	conn, err := testReceive(t, calls, "the unanswered flow's ServeFlow call").flow.Accept()
+	conn, err := netflow.Accept(testReceive(t, calls, "the unanswered flow's ServeFlow call").flow)
 	if err == nil {
 		conn.Close()
 		t.Fatal("Accept() on a TCP flow Serve refused for want of an answer = nil error, want an error")
@@ -102,7 +102,7 @@ func TestFlowAcceptAfterAnswerTimeoutErrors(t *testing.T) {
 }
 
 func TestTCPFlowAcceptedWithinAnswerTimeoutOutlivesIt(t *testing.T) {
-	env, calls := answerServe(t, netflow.Flow.Accept)
+	env, calls := answerServe(t, netflow.Accept)
 	client := env.dialTCP(t, "10.0.0.9:443")
 	call := testReceive(t, calls, "the handler's Accept")
 	if call.err != nil {
@@ -129,7 +129,7 @@ func TestUDPFlowUnansweredPastAnswerTimeoutIsStillAccepted(t *testing.T) {
 	testSend(t, env.dialUDP(t, target.String()), "query")
 	call := testReceive(t, calls, "the UDP flow's ServeFlow call")
 	answerSpared(t, call.ctx, "an unanswered UDP flow")
-	conn, err := call.flow.Accept()
+	conn, err := netflow.Accept(call.flow)
 	if err != nil {
 		t.Fatalf("Accept() on a UDP flow left unanswered past AnswerTimeout %v = %v, want its session", testAnswerTimeout, err)
 	}

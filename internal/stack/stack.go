@@ -200,7 +200,10 @@ type gateway struct {
 	stopped bool
 	flows   sync.WaitGroup
 	udp     capture.Sessions[netip.AddrPort, struct{}] // by client endpoint
-	icmp    capture.Sessions[icmpKey, struct{}]
+	// forwarder hands the TCP connections to forwardTCP, and syns keeps the SYNs of those it has in flight.
+	forwarder *tcp.Forwarder
+	syns      synQuotes
+	icmp      capture.Sessions[icmpKey, struct{}]
 }
 
 // start counts a new flow in; it reports false once Serve is shutting down.
@@ -265,7 +268,9 @@ func (g *gateway) newStack(dev wgtun.Device, opts Options) (_ *stack.Stack, _ *c
 	g.s = s
 	s.SetTransportProtocolHandler(icmp.ProtocolNumber4, g.handleICMP)
 	s.SetTransportProtocolHandler(icmp.ProtocolNumber6, g.handleICMP)
-	s.SetTransportProtocolHandler(tcp.ProtocolNumber, tcp.NewForwarder(s, 0, opts.maxTCPHandshakes(), g.forwardTCP).HandlePacket)
+	g.forwarder = tcp.NewForwarder(s, 0, opts.maxTCPHandshakes(), g.forwardTCP)
+	g.syns.max = opts.maxTCPHandshakes()
+	s.SetTransportProtocolHandler(tcp.ProtocolNumber, g.handleTCP)
 	// Without a handler UDP finds no endpoint, which the stack answers with ICMP port unreachable.
 	if g.handler != nil {
 		s.SetTransportProtocolHandler(udp.ProtocolNumber, g.handleUDP)

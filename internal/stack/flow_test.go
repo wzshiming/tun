@@ -25,7 +25,7 @@ func testServeMux(t *testing.T, register func(m *netflow.ServeMux)) *testEnv {
 func testAnswer(name string, served chan<- string) netflow.Handler {
 	return netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
 		served <- name
-		conn, err := f.Accept()
+		conn, err := netflow.Accept(f)
 		if err != nil || f.Network() != "udp" {
 			return
 		}
@@ -122,7 +122,7 @@ func TestServeDispatchesUDPSessionByFirstDatagramsAddress(t *testing.T) {
 			sessions := make(chan session, 4)
 			reader := func(name string) netflow.Handler {
 				return netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
-					conn, err := f.Accept()
+					conn, err := netflow.Accept(f)
 					if err != nil {
 						return
 					}
@@ -189,7 +189,7 @@ func TestFlowReportsNetworkTargetClient(t *testing.T) {
 			env := testServeMux(t, func(m *netflow.ServeMux) {
 				m.Handle(tc.network, "", netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
 					got <- facts{f.Network(), f.Target(), f.Client()}
-					f.Accept()
+					netflow.Accept(f)
 				}))
 			})
 			var client net.Addr
@@ -245,8 +245,8 @@ func TestFlowSecondAcceptErrors(t *testing.T) {
 		t.Run(network, func(t *testing.T) {
 			var first, second error
 			testServeFlow(t, network, func(f netflow.Flow) {
-				_, first = f.Accept()
-				_, second = f.Accept()
+				_, first = netflow.Accept(f)
+				_, second = netflow.Accept(f)
 			})
 			if first != nil || second == nil {
 				t.Fatalf("Accept() twice = %v then %v, want nil then an error", first, second)
@@ -261,7 +261,7 @@ func TestFlowAcceptAfterRejectErrors(t *testing.T) {
 			var err error
 			testServeFlow(t, network, func(f netflow.Flow) {
 				f.Reject()
-				_, err = f.Accept()
+				_, err = netflow.Accept(f)
 			})
 			if err == nil {
 				t.Fatal("Accept() after Reject() = nil error, want an error")
@@ -319,7 +319,7 @@ func TestServeClosesConnLeftOpenByServeFlow(t *testing.T) {
 		t.Run(network, func(t *testing.T) {
 			var conn net.Conn
 			testServeFlow(t, network, func(f netflow.Flow) {
-				conn, _ = f.Accept()
+				conn, _ = netflow.Accept(f)
 			})
 			if conn == nil {
 				t.Fatal("Accept() returned no conn")
@@ -343,7 +343,7 @@ func TestServeCancelClosesAcceptedConnsAndWaitsForServeFlow(t *testing.T) {
 	var returned atomic.Int32
 	// The handler ignores ctx, so only Serve closing its conn wakes it.
 	handler := netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
-		conn, err := f.Accept()
+		conn, err := netflow.Accept(f)
 		if err != nil {
 			return
 		}

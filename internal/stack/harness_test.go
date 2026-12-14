@@ -235,7 +235,7 @@ type testEnv struct {
 
 // testEcho accepts every flow and writes back what it reads until its conn closes.
 var testEcho = netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
-	if conn, err := f.Accept(); err == nil {
+	if conn, err := netflow.Accept(f); err == nil {
 		io.Copy(conn, conn)
 	}
 })

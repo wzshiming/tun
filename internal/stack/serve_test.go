@@ -35,7 +35,7 @@ func TestServeCancelEndsServeFlowContext(t *testing.T) {
 	served, ended := make(chan string, 2), make(chan string, 2)
 	// The handler ignores its conn, so only its ctx ending lets it report.
 	handler := netflow.HandlerFunc(func(ctx context.Context, f netflow.Flow) {
-		if _, err := f.Accept(); err != nil {
+		if _, err := netflow.Accept(f); err != nil {
 			return
 		}
 		served <- f.Network()

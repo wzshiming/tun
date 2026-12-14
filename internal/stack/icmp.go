@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"sync"
 
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/checksum"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 
+	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/capture"
 )
 
@@ -44,8 +46,10 @@ func (g *gateway) handleICMP(id stack.TransportEndpointID, pkt *stack.PacketBuff
 	// The stack parses the identifier as the local port.
 	target, client := addrPort(id.LocalAddress, 0), addrPort(id.RemoteAddress, id.LocalPort)
 	key := icmpKey{client.Addr(), target.Addr(), id.LocalPort}
-	receive(g, &g.icmp, key, capture.Datagram{Payload: message}, "icmp", target, client, func(c *capture.Session, routes *routeCache) net.Conn {
-		return &icmpConn{Session: c, routes: routes, netProto: pkt.NetworkProtocolNumber, key: key}
+	netProto := pkt.NetworkProtocolNumber
+	receive(g, &g.icmp, key, capture.Datagram{Payload: message}, "icmp", target, client, func(c *capture.Session, routes *routeCache) (net.Conn, []byte) {
+		conn := &icmpConn{Session: c, routes: routes, netProto: netProto, key: key, request: message[:header.ICMPv4MinimumSize]}
+		return conn, quote(netProto, icmpOf(netProto), client.Addr(), target.Addr(), message)
 	})
 	return true
 }
@@ -56,11 +60,20 @@ type icmpConn struct {
 	routes   *routeCache
 	netProto tcpip.NetworkProtocolNumber
 	key      icmpKey
+
+	mu sync.Mutex
+	// request is the echo header of the latest echo request read, or of the first one before any is, which an ICMP error quotes.
+	request []byte
 }
 
 // Read returns the next echo request as the ICMP message the client sent, from its type byte on.
 func (c *icmpConn) Read(b []byte) (int, error) {
 	d, err := c.Next()
+	if err == nil {
+		c.mu.Lock()
+		c.request = d.Payload[:header.ICMPv4MinimumSize]
+		c.mu.Unlock()
+	}
 	return copy(b, d.Payload), err
 }
 
@@ -85,24 +98,46 @@ func (c *icmpConn) Write(b []byte) (int, error) {
 		copy(hdr, b)
 		binary.BigEndian.PutUint16(hdr[2:], 0)
 		binary.BigEndian.PutUint16(hdr[4:], c.key.ident)
-		xsum := pkt.Data().Checksum()
-		if c.netProto == header.IPv4ProtocolNumber {
-			xsum = ^checksum.Checksum(hdr, xsum)
-		} else {
-			xsum = header.ICMPv6Checksum(header.ICMPv6ChecksumParams{
-				Header:      hdr,
-				Src:         route.LocalAddress(),
-				Dst:         route.RemoteAddress(),
-				PayloadCsum: xsum,
-				PayloadLen:  pkt.Data().Size(),
-			})
-		}
-		binary.BigEndian.PutUint16(hdr[2:], xsum)
+		binary.BigEndian.PutUint16(hdr[2:], icmpChecksum(c.netProto, route, pkt, hdr))
 	})
 	if e != nil {
 		return 0, fmt.Errorf("stack: write icmp from %v: %s", c.key.target, e)
 	}
 	return len(b), nil
+}
+
+// WriteICMP sends the client the ICMP error e from the session's target, about the latest echo request read, or the first one before any is.
+func (c *icmpConn) WriteICMP(e netflow.ICMPError) error {
+	if c.Closed() {
+		return net.ErrClosed
+	}
+	c.mu.Lock()
+	request := c.request
+	c.mu.Unlock()
+	return writeICMPError(c.Session, c.routes, c.netProto, c.key.target, c.key.client, e, quote(c.netProto, icmpOf(c.netProto), c.key.client, c.key.target, request))
+}
+
+// icmpOf returns the ICMP of netProto.
+func icmpOf(netProto tcpip.NetworkProtocolNumber) tcpip.TransportProtocolNumber {
+	if netProto == header.IPv4ProtocolNumber {
+		return header.ICMPv4ProtocolNumber
+	}
+	return header.ICMPv6ProtocolNumber
+}
+
+// icmpChecksum returns the checksum of an ICMP message of netProto, whose header is hdr, sent in pkt over route.
+func icmpChecksum(netProto tcpip.NetworkProtocolNumber, route *stack.Route, pkt *stack.PacketBuffer, hdr []byte) uint16 {
+	xsum := pkt.Data().Checksum()
+	if netProto == header.IPv4ProtocolNumber {
+		return ^checksum.Checksum(hdr, xsum)
+	}
+	return header.ICMPv6Checksum(header.ICMPv6ChecksumParams{
+		Header:      hdr,
+		Src:         route.LocalAddress(),
+		Dst:         route.RemoteAddress(),
+		PayloadCsum: xsum,
+		PayloadLen:  pkt.Data().Size(),
+	})
 }
 
 func (c *icmpConn) LocalAddr() net.Addr  { return &net.IPAddr{IP: c.key.target.AsSlice()} }

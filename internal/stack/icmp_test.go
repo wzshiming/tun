@@ -38,7 +38,7 @@ type icmpEvent struct {
 // testPong returns a handler that accepts every flow and answers each echo request with its echo reply, written under a wrong identifier and checksum, reporting what it read on events.
 func testPong(events chan<- icmpEvent) netflow.Handler {
 	return netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
-		conn, err := f.Accept()
+		conn, err := netflow.Accept(f)
 		if err != nil {
 			return
 		}
@@ -129,7 +129,7 @@ func TestICMPSessionWriteTakesOnlyEchoReplies(t *testing.T) {
 			}
 			results := make(chan result, 64)
 			env := testServeWith(t, Options{}, netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
-				conn, err := f.Accept()
+				conn, err := netflow.Accept(f)
 				if err != nil {
 					return
 				}

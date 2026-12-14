@@ -25,7 +25,7 @@ func udpLimitServe(t *testing.T, limit int) (env *testEnv, events <-chan udpLimi
 	t.Helper()
 	reported, held := make(chan udpLimitEvent, 64), make(chan struct{})
 	env = testServeWith(t, Options{MaxUDPSessions: limit}, netflow.HandlerFunc(func(ctx context.Context, f netflow.Flow) {
-		conn, err := f.Accept()
+		conn, err := netflow.Accept(f)
 		if err != nil {
 			return
 		}
