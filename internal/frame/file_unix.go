@@ -15,14 +15,6 @@ import (
 // MaxFiles is the most descriptors a frame carries.
 const MaxFiles = 16
 
-// WriteFile writes v's frame to conn with f's descriptor attached, or without one when f is nil.
-func WriteFile(conn *net.UnixConn, v any, f *os.File) error {
-	if f == nil {
-		return WriteFiles(conn, v, nil)
-	}
-	return WriteFiles(conn, v, []*os.File{f})
-}
-
 // WriteFiles writes v's frame to conn with the descriptors of files attached, in order, at most MaxFiles of them.
 func WriteFiles(conn *net.UnixConn, v any, files []*os.File) error {
 	if len(files) > MaxFiles {
@@ -66,19 +58,6 @@ func WriteFiles(conn *net.UnixConn, v any, files []*os.File) error {
 		_, werr = conn.Write(b[n:])
 	}
 	return werr
-}
-
-// ReadFile reads a frame from conn into v and returns the descriptor that came with it, close-on-exec, or nil when none did.
-// It closes any descriptor received when it fails, and every one after the first.
-func ReadFile(conn *net.UnixConn, v any) (*os.File, error) {
-	files, err := ReadFiles(conn, v)
-	if err != nil || len(files) == 0 {
-		return nil, err
-	}
-	for _, f := range files[1:] {
-		f.Close()
-	}
-	return files[0], nil
 }
 
 // ReadFiles reads a frame from conn into v and returns the descriptors that came with it, close-on-exec, in order, up to MaxFiles of them.

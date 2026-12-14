@@ -43,10 +43,14 @@ func ttSocketPair(t *testing.T) (a, b *net.UnixConn) {
 	return conns[0], conns[1]
 }
 
-// ttSend runs WriteFile on its own goroutine so a frame larger than the socket buffer cannot deadlock the test.
+// ttSend runs WriteFiles with f, or none when f is nil, on its own goroutine so a frame larger than the socket buffer cannot deadlock the test.
 func ttSend(conn *net.UnixConn, v any, f *os.File) <-chan error {
+	var files []*os.File
+	if f != nil {
+		files = []*os.File{f}
+	}
 	sent := make(chan error, 1)
-	go func() { sent <- WriteFile(conn, v, f) }()
+	go func() { sent <- WriteFiles(conn, v, files) }()
 	return sent
 }
 
@@ -55,10 +59,10 @@ func ttWaitSent(t *testing.T, sent <-chan error) {
 	select {
 	case err := <-sent:
 		if err != nil {
-			t.Errorf("WriteFile: %v", err)
+			t.Errorf("WriteFiles: %v", err)
 		}
 	case <-time.After(30 * time.Second):
-		t.Error("WriteFile did not return within 30s")
+		t.Error("WriteFiles did not return within 30s")
 	}
 }
 
@@ -73,18 +77,21 @@ func TestFilePassesTheDescriptor(t *testing.T) {
 	want := ttValue{Name: "utun9", MTU: 1500}
 	sent := ttSend(send, want, r)
 	var got ttValue
-	f, err := ReadFile(recv, &got)
+	files, err := ReadFiles(recv, &got)
 	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
+		t.Fatalf("ReadFiles: %v", err)
 	}
 	ttWaitSent(t, sent)
 	if got.Name != want.Name || got.MTU != want.MTU {
-		t.Errorf("ReadFile = %+v, want %+v", got, want)
+		t.Errorf("ReadFiles = %+v, want %+v", got, want)
 	}
-	if f == nil {
-		t.Fatal("ReadFile returned no file for a frame that carried one")
+	for _, f := range files {
+		defer f.Close()
 	}
-	defer f.Close()
+	if len(files) != 1 {
+		t.Fatalf("ReadFiles returned %d files for a frame that carried one", len(files))
+	}
+	f := files[0]
 	if flags, err := unix.FcntlInt(f.Fd(), unix.F_GETFD, 0); err != nil || flags&unix.FD_CLOEXEC == 0 {
 		t.Errorf("received descriptor F_GETFD = %#x, %v; want FD_CLOEXEC set so child processes do not inherit it", flags, err)
 	}
@@ -111,18 +118,20 @@ func TestFilePassesTheDescriptor(t *testing.T) {
 
 func TestFileWithoutDescriptor(t *testing.T) {
 	recv, send := ttSocketPair(t)
-	// Larger than ReadFile's first read, so the rest comes from the stream.
+	// Larger than ReadFiles's first read, so the rest comes from the stream.
 	want := strings.Repeat("a", 10000)
 	sent := ttSend(send, want, nil)
 	var got string
-	f, err := ReadFile(recv, &got)
+	files, err := ReadFiles(recv, &got)
 	ttWaitSent(t, sent)
-	if f != nil {
+	for _, f := range files {
 		f.Close()
-		t.Error("ReadFile returned a file for a frame that carried none")
+	}
+	if len(files) != 0 {
+		t.Errorf("ReadFiles returned %d files for a frame that carried none", len(files))
 	}
 	if err != nil || got != want {
-		t.Errorf("ReadFile = %d bytes, %v; want %d bytes", len(got), err, len(want))
+		t.Errorf("ReadFiles = %d bytes, %v; want %d bytes", len(got), err, len(want))
 	}
 }
 
