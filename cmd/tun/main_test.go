@@ -199,7 +199,7 @@ func TestCaptureRoutes(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if got := captureRoutes(tc.addresses, routes.get(), excluded.get()); !slices.Equal(got, tc.want) {
+			if got := captureRoutes(tc.addresses, routes.Values(), excluded.Values()); !slices.Equal(got, tc.want) {
 				t.Errorf("captureRoutes = %v, want %v", got, tc.want)
 			}
 		})
