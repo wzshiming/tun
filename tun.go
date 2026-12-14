@@ -136,6 +136,9 @@ type Device struct {
 	engine *engine.Device
 }
 
+// Unwrap returns the device Device wraps, which Serve looks through for the queues of a Linux TUN past its first, which it reads too.
+func (d *Device) Unwrap() wgtun.Device { return d.Device }
+
 // Routes returns the set of the destinations the TUN captures: the routes it holds, those of Config().Routes, less the subnets of its addresses, which the device keeps for itself.
 // The connections a handler opens to them have to stay off the TUN: the Dialer and ListenConfig of package bypass, given the method value d.Routes, keep them off, following Reconfigure.
 func (d *Device) Routes() netset.Prefixes {

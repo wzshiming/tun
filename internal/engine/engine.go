@@ -50,6 +50,9 @@ type Device struct {
 	live *live
 }
 
+// Unwrap returns the device Device wraps, which the stack looks through for the queues of a multi-queue TUN.
+func (d *Device) Unwrap() wgtun.Device { return d.Device }
+
 // ErrNotElevated is the error of Open and Clean in a process without administrator privileges, which they need and do not prompt for; OpenElevated and CleanElevated prompt.
 var ErrNotElevated = errors.New("tun: configuring the TUN needs administrator privileges; run as root/administrator, or use package github.com/wzshiming/tun/elevated, which prompts for them")
 

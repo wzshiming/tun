@@ -125,3 +125,41 @@ func TestFileWithoutDescriptor(t *testing.T) {
 		t.Errorf("ReadFile = %d bytes, %v; want %d bytes", len(got), err, len(want))
 	}
 }
+
+func TestFilesPassTheDescriptorsInOrder(t *testing.T) {
+	recv, send := ttSocketPair(t)
+	var readers, writers []*os.File
+	for range 3 {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatalf("pipe: %v", err)
+		}
+		defer r.Close()
+		defer w.Close()
+		readers, writers = append(readers, r), append(writers, w)
+	}
+	want := ttValue{Name: "tun0", MTU: 1500}
+	sent := make(chan error, 1)
+	go func() { sent <- WriteFiles(send, want, readers) }()
+	var got ttValue
+	files, err := ReadFiles(recv, &got)
+	if err != nil {
+		t.Fatalf("ReadFiles: %v", err)
+	}
+	ttWaitSent(t, sent)
+	if got.Name != want.Name || got.MTU != want.MTU || len(files) != len(readers) {
+		t.Fatalf("ReadFiles = %+v with %d files, want %+v with %d", got, len(files), want, len(readers))
+	}
+	for i, f := range files {
+		defer f.Close()
+		msg := []byte{byte('a' + i)}
+		writers[i].Write(msg)
+		buf := make([]byte, 1)
+		if _, err := io.ReadFull(f, buf); err != nil || buf[0] != msg[0] {
+			t.Errorf("file %d read %q, %v, want %q: the descriptors came out of order", i, buf, err, msg)
+		}
+	}
+	if err := WriteFiles(send, want, make([]*os.File, MaxFiles+1)); err == nil {
+		t.Errorf("WriteFiles of %d descriptors succeeded, want an error", MaxFiles+1)
+	}
+}

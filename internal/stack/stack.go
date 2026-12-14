@@ -129,9 +129,9 @@ func Serve(ctx context.Context, dev wgtun.Device, handler netflow.Handler, opts 
 		udp:               capture.Sessions[netip.AddrPort, struct{}]{Max: opts.maxUDPSessions(), QueueLen: opts.sessionQueueLen()},
 		icmp:              capture.Sessions[icmpKey, struct{}]{Max: opts.maxICMPSessions(), QueueLen: opts.sessionQueueLen()},
 	}
-	// A Linux TUN with offloads carries packets of up to 64 KiB both ways, which the stack reads and writes whole.
-	vnet := vnetFileOf(dev)
-	s, ep, err := g.newStack(dev, vnet != nil, opts)
+	// A Linux TUN with offloads carries packets of up to 64 KiB both ways, which the stack reads and writes whole, on each of its queues.
+	queues := vnetQueuesOf(dev)
+	s, ep, err := g.newStack(dev, len(queues) > 0, opts)
 	if err != nil {
 		dev.Close()
 		return err
@@ -159,8 +159,8 @@ func Serve(ctx context.Context, dev wgtun.Device, handler netflow.Handler, opts 
 
 	readErr := make(chan error, 1)
 	var pumps sync.WaitGroup
-	pumps.Go(func() { readErr <- readPackets(dev, vnet, ep, sys, write, opts.logf) })
-	pumps.Go(func() { writePackets(runCtx, dev, vnet, ep, write, opts.logf) })
+	pumps.Go(func() { readErr <- readPackets(dev, queues, ep, defaultShards(), sys, write, opts.logf) })
+	pumps.Go(func() { writePackets(runCtx, dev, queues, ep, write, opts.logf) })
 	select {
 	case <-ctx.Done():
 	case err = <-readErr:
@@ -282,6 +282,12 @@ func (g *gateway) newStack(dev wgtun.Device, gso bool, opts Options) (_ *stack.S
 	if e := s.SetTransportProtocolOption(tcp.ProtocolNumber, &sack); e != nil {
 		return nil, nil, fmt.Errorf("stack: enable TCP SACK: %s", e)
 	}
+	// The receive buffer of a connection grows with its rate and round trip up to maxReceiveBuffer, past gVisor's 4 MiB:
+	// a client a few milliseconds away fills that at a few hundred MB/s. The send buffer stays as it is, as one larger only sends bursts the link's queue drops.
+	rcv := tcpip.TCPReceiveBufferSizeRangeOption{Min: tcp.MinBufferSize, Default: tcp.DefaultReceiveBufferSize, Max: maxReceiveBuffer}
+	if e := s.SetTransportProtocolOption(tcp.ProtocolNumber, &rcv); e != nil {
+		return nil, nil, fmt.Errorf("stack: set the TCP receive buffer sizes: %s", e)
+	}
 	ep := channel.New(opts.linkQueueLen(), uint32(mtu), "")
 	var link stack.LinkEndpoint = ep
 	if gso {
@@ -319,6 +325,9 @@ func (g *gateway) newStack(dev wgtun.Device, gso bool, opts Options) (_ *stack.S
 	}
 	return s, ep, nil
 }
+
+// maxReceiveBuffer is the most a TCP connection's receive buffer grows to.
+const maxReceiveBuffer = 8 << 20
 
 // gsoEndpoint is a channel endpoint whose GSO packets take up to 64 KiB, as the kernel cuts them, where channel's own take 32.
 type gsoEndpoint struct{ *channel.Endpoint }

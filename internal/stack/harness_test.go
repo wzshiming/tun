@@ -406,6 +406,29 @@ func (e *testEnv) dialUDP(t testing.TB, address string) *gonet.UDPConn {
 }
 
 // listenUDP opens an unconnected client socket on local, which can send to and receive from any address.
+// listenUDPOnShardOf listens on a client UDP port whose datagrams to target Serve hands the stack on the shard of those of conn, which the stack takes in order with them.
+func (e *testEnv) listenUDPOnShardOf(t *testing.T, conn *gonet.UDPConn, target netip.AddrPort) *gonet.UDPConn {
+	t.Helper()
+	local := netip.MustParseAddrPort(conn.LocalAddr().String())
+	shards := uint32(max(defaultShards(), 1))
+	want := flowHash(testTransport(header.UDPProtocolNumber, local, target, nil)) % shards
+	for port := uint16(20000); port < 30000; port++ {
+		from := netip.AddrPortFrom(local.Addr(), port)
+		if flowHash(testTransport(header.UDPProtocolNumber, from, target, nil))%shards != want {
+			continue
+		}
+		c, err := e.client.ListenUDPAddrPort(from)
+		if err != nil {
+			continue
+		}
+		t.Cleanup(func() { c.Close() })
+		c.SetDeadline(time.Now().Add(testWait))
+		return c
+	}
+	t.Fatalf("no client port shares the shard of %v", local)
+	return nil
+}
+
 func (e *testEnv) listenUDP(t *testing.T, local netip.Addr) *gonet.UDPConn {
 	t.Helper()
 	conn, err := e.client.ListenUDPAddrPort(netip.AddrPortFrom(local, 0))

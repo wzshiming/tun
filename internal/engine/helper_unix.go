@@ -5,6 +5,7 @@ package engine
 import (
 	"errors"
 	"fmt"
+	wgtun "golang.zx2c4.com/wireguard/tun"
 	"io"
 	"net"
 	"os"
@@ -65,7 +66,7 @@ func Helper(args []string, dial privileged.Dial) int {
 			fmt.Fprintln(os.Stderr, "tun-helper: close:", err)
 		}
 	}()
-	if err := frame.WriteFile(conn, reply{Name: dev.Interface, Warnings: dev.Warnings, Held: dev.heldReply()}, dev.File()); err != nil {
+	if err := frame.WriteFiles(conn, reply{Name: dev.Interface, Warnings: dev.Warnings, Held: dev.heldReply()}, tunFiles(dev.Device)); err != nil {
 		fmt.Fprintln(os.Stderr, "tun-helper: send reply:", err)
 		return 1
 	}
@@ -119,4 +120,20 @@ func cleanRequested(conn net.Conn, unconfigure func(Config, int) error) int {
 		return 1
 	}
 	return 0
+}
+
+// tunFiles returns the queues of the TUN of dev, its File first, which the helper hands the parent.
+func tunFiles(dev wgtun.Device) []*os.File {
+	files := []*os.File{dev.File()}
+	for d := dev; d != nil; {
+		if q, ok := d.(interface{ Queues() []*os.File }); ok {
+			return append(files, q.Queues()...)
+		}
+		u, ok := d.(interface{ Unwrap() wgtun.Device })
+		if !ok {
+			break
+		}
+		d = u.Unwrap()
+	}
+	return files
 }
