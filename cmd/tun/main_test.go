@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/wzshiming/netflow/netset"
+	"github.com/wzshiming/netflow/rule"
 	"github.com/wzshiming/tun"
 )
 
@@ -288,18 +289,18 @@ func TestMainAcceptsTheRuleAndSetFlags(t *testing.T) {
 }
 
 func TestCheckRules(t *testing.T) {
-	rules := func(texts ...string) []tun.Rule {
-		var rs []tun.Rule
+	rules := func(texts ...string) []rule.Rule {
+		var rs []rule.Rule
 		for _, text := range texts {
-			r, err := tun.ParseRule(text)
+			r, err := rule.Parse(text)
 			if err != nil {
-				t.Fatalf("ParseRule(%q): %v", text, err)
+				t.Fatalf("rule.Parse(%q): %v", text, err)
 			}
 			rs = append(rs, r)
 		}
 		return rs
 	}
-	office := tun.Sets{"office": ttPrefixes("10.1.0.0/16")}
+	office := rule.Sets{"office": ttPrefixes("10.1.0.0/16")}
 	for _, test := range []struct {
 		name string
 		opts tun.Options
@@ -333,23 +334,23 @@ func TestCapturedAddrsKeepTheAddressesTheRulesCapture(t *testing.T) {
 	if got := capturedAddrs(tun.Options{}, addrs, 80); !slices.Equal(got, addrs) {
 		t.Errorf("capturedAddrs without rules = %v, want %v", got, addrs)
 	}
-	tcp6, err := tun.ParseRule("tcp->::/0")
+	tcp6, err := rule.Parse("tcp->::/0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := capturedAddrs(tun.Options{Rules: []tun.Rule{tcp6}}, addrs, 80); !slices.Equal(got, addrs[1:]) {
+	if got := capturedAddrs(tun.Options{Rules: []rule.Rule{tcp6}}, addrs, 80); !slices.Equal(got, addrs[1:]) {
 		t.Errorf("capturedAddrs of tcp->::/0 = %v, want %v", got, addrs[1:])
 	}
 }
 
 func TestFlagRoutes(t *testing.T) {
 	addresses := ttPrefixes("198.18.0.1/30", "fd00:6a77:7761::1/64")
-	parse := func(texts ...string) []tun.Rule {
-		var rs []tun.Rule
+	parse := func(texts ...string) []rule.Rule {
+		var rs []rule.Rule
 		for _, text := range texts {
-			r, err := tun.ParseRule(text)
+			r, err := rule.Parse(text)
 			if err != nil {
-				t.Fatalf("ParseRule(%q): %v", text, err)
+				t.Fatalf("rule.Parse(%q): %v", text, err)
 			}
 			rs = append(rs, r)
 		}
@@ -384,12 +385,12 @@ func TestFlagRoutes(t *testing.T) {
 
 // TestExplain checks what -explain prints: the routes and the rules of the process, see tun.Explain.
 func TestExplain(t *testing.T) {
-	r, err := tun.ParseRule("reject:quic")
+	r, err := rule.Parse("reject:quic")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var out strings.Builder
-	if err := explain(&out, tun.DefaultConfig(), tun.Options{Rules: []tun.Rule{r}}); err != nil {
+	if err := explain(&out, tun.DefaultConfig(), tun.Options{Rules: []rule.Rule{r}}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "routes:\n") || !strings.Contains(out.String(), "\nprocess:\n  reject:quic\n") {

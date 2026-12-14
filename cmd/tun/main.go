@@ -85,7 +85,7 @@ func main() {
 		flag.IntVar(&cfg.Windows.RingCapacity, "ring-capacity", cfg.Windows.RingCapacity, "bytes of each Wintun ring, a power of two from 131072 to 67108864 (0 means 8 MiB)")
 		flag.StringVar(&cfg.Windows.GUID, "guid", cfg.Windows.GUID, "GUID of the Wintun adapter (default derived from -name)")
 	}
-	rules := &flags.List[tun.Rule]{Parse: tun.ParseRule}
+	rules := &flags.List[rule.Rule]{Parse: rule.Parse}
 	flag.Var(rules, "rule", "a rule of what becomes of the TCP and UDP flows the TUN captures, repeatable, as tproxy writes them: [NAME=][capture:|pass:|reject:][tcp|udp|PROTOCOL|tcp:unknown|udp:unknown][->DESTINATIONS][<-SOURCES], "+
 		"NAME of a capture rule made of lower-case letters, digits, - and _ starting with a letter, both networks without tcp or udp, "+
 		"PROTOCOL one of tls, http, http2, ssh, socks4 and socks5 over TCP, or quic over UDP, told by what the client sends first, or unknown for none of them, "+
@@ -230,9 +230,9 @@ func checkRules(fs *flag.FlagSet, opts tun.Options) error {
 			dns = append(dns, "-"+f.Name)
 		}
 	})
-	captures := slices.ContainsFunc(opts.Rules, func(r tun.Rule) bool {
-		return r.Action == tun.ActionCapture && r.Network.Matches(tun.UDP) &&
-			(len(r.Ports) == 0 || slices.ContainsFunc(r.Ports, func(p tun.PortRange) bool { return p.Contains(53) }))
+	captures := slices.ContainsFunc(opts.Rules, func(r rule.Rule) bool {
+		return r.Action == rule.Capture && r.Network.Matches(rule.UDP) &&
+			(len(r.Ports) == 0 || slices.ContainsFunc(r.Ports, func(p rule.PortRange) bool { return p.Contains(53) }))
 	})
 	if len(dns) != 0 && !captures {
 		return fmt.Errorf("%s apply to the DNS queries the rules capture, and no rule captures those over UDP: add -rule 'udp->53' before the others", strings.Join(dns, ", "))
@@ -244,7 +244,7 @@ func checkRules(fs *flag.FlagSet, opts tun.Options) error {
 func capturedAddrs(opts tun.Options, addrs []netip.Addr, port uint16) []netip.Addr {
 	var kept []netip.Addr
 	for _, addr := range addrs {
-		if opts.Decide(tun.Traffic{Network: tun.TCP, Dst: netip.AddrPortFrom(addr, port)}) == tun.ActionCapture {
+		if opts.Decide(rule.Traffic{Network: rule.TCP, Dst: netip.AddrPortFrom(addr, port)}) == rule.Capture {
 			kept = append(kept, addr)
 		}
 	}

@@ -4,7 +4,7 @@
 // Package github.com/wzshiming/tun/elevated opens it from a process without them, prompting for them.
 // A netflow.ServeMux dispatches the flows by network and destination to the handlers of its packages handler/tcp, handler/udp, handler/dns and handler/icmp, or to handlers of the caller.
 // The connections a handler opens have to stay off the TUN: package bypass opens them.
-// Rules, written as those of package github.com/wzshiming/tproxy, decide which flows the handler is handed, which are let through to their destination and which are refused, see Options.Rules.
+// Rules of package rule of netflow, written as those of package github.com/wzshiming/tproxy, decide which flows the handler is handed, which are let through to their destination and which are refused, see Options.Rules.
 package tun
 
 import (
@@ -124,7 +124,7 @@ func DefaultRoutes(addresses []netip.Prefix) netset.Prefixes {
 // every destination a rule that captures or rejects may match, but those an earlier rule lets through whatever the traffic to them is, which stay with the routes of the system, as "pass->@reserved" keeps the reserved blocks.
 // Serve with the same Options.Rules decides then the flows the routes take, by what else the rules match: their network, ports, sources, protocol and domain.
 // Without rules it is DefaultRoutes, as Serve hands every flow to the handler without them.
-func RuleRoutes(addresses []netip.Prefix, rules []Rule, sets Sets) netset.Prefixes {
+func RuleRoutes(addresses []netip.Prefix, rules []rule.Rule, sets rule.Sets) netset.Prefixes {
 	routes := DefaultRoutes(addresses)
 	if len(rules) == 0 {
 		return routes
@@ -264,16 +264,17 @@ type Options struct {
 	// Addresses are the device's own addresses with their subnets, which StackMixed needs; nil takes those the *Device of Open holds when Serve starts.
 	Addresses []netip.Prefix
 	// Rules decide what becomes of the TCP and UDP flows; without them every flow is handed to the handler, see Decide.
-	// They are evaluated in their order, the first rule that matches the flow decides with its Action: ActionCapture hands it to the handler, with a ctx that carries the Name of the rule, see RuleName,
-	// ActionPass relays it to its destination off the TUN with Direct, and ActionReject refuses it. The flows no rule matches are let through as well.
+	// They are the rules of package rule of netflow, which rule.Parse reads from their text, and are evaluated in their order, the first rule that matches the flow decides with its Action: rule.Capture hands it to the handler, with a ctx that carries the Name of the rule, see rule.NameOf, which rule.Mux dispatches by,
+	// rule.Pass relays it to its destination off the TUN with Direct, and rule.Reject refuses it: Serve resets a TCP connection, which tells the client at once, and drops the datagrams of a UDP flow, which an unconnected socket would not learn of from an ICMP port unreachable message anyway. The flows no rule matches are let through as well.
+	// A flow whose rule depends on its protocol or its domain is accepted and read first, within SniffTimeout, before the rules decide it. The source of a flow is the address its client sent from, which is usually an address of the TUN itself.
 	// The ICMP echo sessions are no traffic of a rule: they are handed to the handler whatever the rules.
-	// Serve fails on rules ParseRule would not write, a rule that is never reached because an earlier rule matches all of its traffic, tcp->443 after tcp for one, a set Sets has not, or rules that neither capture nor reject anything.
+	// Serve fails on rules rule.Parse would not read, a rule that is never reached because an earlier rule matches all of its traffic, tcp->443 after tcp for one, a set Sets has not, or rules that neither capture nor reject anything.
 	//
 	// The rules decide the flows the routes of the TUN take, and nothing else: a destination no route takes into the TUN never reaches them. RuleRoutes returns the routes of the destinations the rules decide, which leave what they let through to the routes of the system.
-	Rules []Rule
-	// Sets are the sets of networks the Rules name, as "tcp->@office" names the set office, see Sets.
-	Sets Sets
-	// SniffTimeout is how long a flow whose rule depends on its protocol or its domain waits for its client to send what tells them, see ParseRule; 0 means 300ms.
+	Rules []rule.Rule
+	// Sets are the sets of networks the Rules name, as "tcp->@office" names the set office, see rule.Sets.
+	Sets rule.Sets
+	// SniffTimeout is how long a flow whose rule depends on its protocol or its domain waits for its client to send what tells them, see rule.Parse; 0 means 300ms.
 	// A protocol whose server speaks first, such as SMTP, waits that long before it is served.
 	SniffTimeout time.Duration
 	// Direct serves the flows the Rules let through, relaying them to their destination; it has to keep the conns it opens off the TUN.

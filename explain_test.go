@@ -5,15 +5,17 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/wzshiming/netflow/rule"
 )
 
-func parseTestRules(t *testing.T, texts ...string) []Rule {
+func parseTestRules(t *testing.T, texts ...string) []rule.Rule {
 	t.Helper()
-	var rules []Rule
+	var rules []rule.Rule
 	for _, text := range texts {
-		r, err := ParseRule(text)
+		r, err := rule.Parse(text)
 		if err != nil {
-			t.Fatalf("ParseRule(%q): %v", text, err)
+			t.Fatalf("rule.Parse(%q): %v", text, err)
 		}
 		rules = append(rules, r)
 	}

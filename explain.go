@@ -18,7 +18,7 @@ type Explanation struct {
 	// Process are the rules Serve still decides the flows the routes take by, in order: the routes take traffic by its destination alone, the rules decide the rest, its network, ports, sources, protocol and domain.
 	// The rules that let through all the traffic to their destinations before the first rule that captures or rejects are left out, the destinations of RuleRoutes leave their traffic to the routes of the system; so are the rules after the last that captures or rejects, Serve lets through what no rule matches all the same.
 	// Nil when no rule captures or rejects.
-	Process []Rule
+	Process []rule.Rule
 }
 
 // Explain returns how a TUN of cfg served with opts splits its traffic between the system and the process, without opening anything or needing privileges. It refuses a Config Open would refuse, and rules Serve would.
@@ -60,14 +60,14 @@ func (e Explanation) String() string {
 }
 
 // processRules returns the rules Serve still decides the flows the routes take by, in their order, see Explanation.Process: the routes take the traffic by its destination address alone, see RuleRoutes.
-func processRules(rules []Rule) []Rule {
+func processRules(rules []rule.Rule) []rule.Rule {
 	last := -1
 	for i, r := range rules {
 		if r.Action.Captures() {
 			last = i
 		}
 	}
-	var kept []Rule
+	var kept []rule.Rule
 	capturing := false
 	for _, r := range rules[:last+1] {
 		capturing = capturing || r.Action.Captures()

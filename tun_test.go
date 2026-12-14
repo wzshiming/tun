@@ -15,6 +15,7 @@ import (
 
 	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/netset"
+	"github.com/wzshiming/netflow/rule"
 	"github.com/wzshiming/tun/internal/engine"
 	"github.com/wzshiming/tun/internal/stack"
 	"github.com/wzshiming/tun/internal/unrouted"
@@ -145,7 +146,7 @@ func TestFromEngineConfigInvertsEngineConfig(t *testing.T) {
 
 // Serve refuses rules it cannot serve, and the rules of a device that Open did not make without a Direct, which would have nowhere to let their flows through; it closes the device all the same.
 func TestServeRefusesRulesItCannotServe(t *testing.T) {
-	tcp, err := ParseRule("tcp")
+	tcp, err := rule.Parse("tcp")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,9 +156,9 @@ func TestServeRefusesRulesItCannotServe(t *testing.T) {
 		opts Options
 		want string
 	}{
-		{"no Direct", Options{Rules: []Rule{tcp}}, "Direct"},
-		{"never reached", Options{Rules: []Rule{tcp, tcp}, Direct: direct}, "never reached"},
-		{"unknown set", Options{Rules: []Rule{{Network: TCP, Sets: []string{"office"}}}, Direct: direct}, "office"},
+		{"no Direct", Options{Rules: []rule.Rule{tcp}}, "Direct"},
+		{"never reached", Options{Rules: []rule.Rule{tcp, tcp}, Direct: direct}, "never reached"},
+		{"unknown set", Options{Rules: []rule.Rule{{Network: rule.TCP, Sets: []string{"office"}}}, Direct: direct}, "office"},
 	} {
 		d := &ttFailingDevice{closed: make(chan struct{})}
 		err := Serve(t.Context(), d, nil, test.opts)
@@ -184,12 +185,12 @@ func TestOptionsCarryEveryFieldOfTheStack(t *testing.T) {
 }
 
 func TestOptionsDecide(t *testing.T) {
-	dst := Traffic{Network: UDP, Dst: netip.MustParseAddrPort("192.0.2.1:53")}
-	if got := (Options{}).Decide(dst); got != ActionCapture {
+	dst := rule.Traffic{Network: rule.UDP, Dst: netip.MustParseAddrPort("192.0.2.1:53")}
+	if got := (Options{}).Decide(dst); got != rule.Capture {
 		t.Errorf("Options without rules decide %v, want capture", got)
 	}
-	tcp, _ := ParseRule("tcp")
-	if got := (Options{Rules: []Rule{tcp}}).Decide(dst); got != ActionPass {
+	tcp, _ := rule.Parse("tcp")
+	if got := (Options{Rules: []rule.Rule{tcp}}).Decide(dst); got != rule.Pass {
 		t.Errorf("Options of tcp decide %v for UDP, want pass", got)
 	}
 }
@@ -199,9 +200,9 @@ func TestRuleRoutes(t *testing.T) {
 	if got, want := RuleRoutes(addresses, nil, nil), DefaultRoutes(addresses); !got.Equal(want) {
 		t.Errorf("RuleRoutes without rules = %v, want DefaultRoutes %v", got, want)
 	}
-	var rules []Rule
+	var rules []rule.Rule
 	for _, text := range []string{"pass->@reserved", "reject:quic", "tcp->[2001:db8::/32]:443", "udp->@local:53", "tcp"} {
-		r, err := ParseRule(text)
+		r, err := rule.Parse(text)
 		if err != nil {
 			t.Fatal(err)
 		}
