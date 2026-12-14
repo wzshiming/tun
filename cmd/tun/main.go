@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"maps"
 	"net/netip"
 	"os"
 	"os/signal"
@@ -99,32 +98,7 @@ func main() {
 		"Without any, every flow is handed to the handler; ICMP always is. "+
 		"Without -route and -exclude, the rules route into the TUN what they may capture or reject, and leave to the system's routes the destinations a pass rule lets through whatever the traffic to them is, such as 'pass->@reserved', of the families of -addr but the blocks no route reaches. "+
 		"Such as -rule 'pass->@reserved' -rule 'reject:quic' -rule tcp -rule udp")
-	flag.Func("set", "a named set of networks the rules name among their destinations or their sources as @NAME, repeatable: NAME=DESTINATIONS, NAME made as the NAME of a rule, DESTINATIONS a comma-separated list of CIDRs and IPs of IPv4 and IPv6, "+
-		"such as -set office=10.1.0.0/16,192.0.2.7 -rule 'tcp->@office'", func(value string) error {
-		name, list, ok := strings.Cut(value, "=")
-		if !ok {
-			return errors.New("want NAME=DESTINATIONS")
-		}
-		if _, ok := s.serve.Sets[name]; ok {
-			return fmt.Errorf("the set %q is given twice", name)
-		}
-		var set []netip.Prefix
-		for item := range strings.SplitSeq(list, ",") {
-			p, err := rule.ParseNetwork(strings.TrimSpace(item))
-			if err != nil {
-				return err
-			}
-			set = append(set, p)
-		}
-		if err := (tun.Sets{name: set}).Check(); err != nil {
-			return err
-		}
-		if s.serve.Sets == nil {
-			s.serve.Sets = tun.Sets{}
-		}
-		s.serve.Sets[name] = set
-		return nil
-	})
+	flags.Sets(flag.CommandLine, &s.serve.Sets, "-set office=10.1.0.0/16,192.0.2.7 -rule 'tcp->@office'")
 	s.relay.ICMP = true
 	flags.Relay(flag.CommandLine, &s.relay)
 	flag.Lookup("sniff-timeout").Usage = "how long -sniff, and a rule of a protocol or of domains, wait for the client to send what tells the domain and the protocol (0 means 300ms)"
@@ -247,16 +221,8 @@ func checkRules(fs *flag.FlagSet, opts tun.Options) error {
 	if err := rule.Check(opts.Rules, opts.Sets); err != nil {
 		return err
 	}
-	named := map[string]bool{}
-	for _, r := range opts.Rules {
-		for _, name := range slices.Concat(r.Sets, r.SourceSets) {
-			named[name] = true
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(opts.Sets)) {
-		if !named[name] {
-			return fmt.Errorf("no rule names the set %q of -set", name)
-		}
+	if err := flags.CheckSets(opts.Rules, opts.Sets); err != nil {
+		return err
 	}
 	var dns []string
 	fs.Visit(func(f *flag.Flag) {
