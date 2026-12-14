@@ -129,7 +129,9 @@ func Serve(ctx context.Context, dev wgtun.Device, handler netflow.Handler, opts 
 		udp:               capture.Sessions[netip.AddrPort, struct{}]{Max: opts.maxUDPSessions(), QueueLen: opts.sessionQueueLen()},
 		icmp:              capture.Sessions[icmpKey, struct{}]{Max: opts.maxICMPSessions(), QueueLen: opts.sessionQueueLen()},
 	}
-	s, ep, err := g.newStack(dev, opts)
+	// A Linux TUN with offloads carries packets of up to 64 KiB both ways, which the stack reads and writes whole.
+	vnet := vnetFileOf(dev)
+	s, ep, err := g.newStack(dev, vnet != nil, opts)
 	if err != nil {
 		dev.Close()
 		return err
@@ -157,8 +159,8 @@ func Serve(ctx context.Context, dev wgtun.Device, handler netflow.Handler, opts 
 
 	readErr := make(chan error, 1)
 	var pumps sync.WaitGroup
-	pumps.Go(func() { readErr <- readPackets(dev, ep, sys, write, opts.logf) })
-	pumps.Go(func() { writePackets(runCtx, dev, ep, write, opts.logf) })
+	pumps.Go(func() { readErr <- readPackets(dev, vnet, ep, sys, write, opts.logf) })
+	pumps.Go(func() { writePackets(runCtx, dev, vnet, ep, write, opts.logf) })
 	select {
 	case <-ctx.Done():
 	case err = <-readErr:
@@ -259,7 +261,8 @@ func (g *gateway) serve(f *capture.Flow) {
 	capture.Serve(g.ctx, g.handler, f, g.answerTimeout, g.logger)
 }
 
-func (g *gateway) newStack(dev wgtun.Device, opts Options) (_ *stack.Stack, _ *channel.Endpoint, err error) {
+// newStack makes the stack of dev; with gso, the stack's TCP sends segments of up to 64 KiB with a partial checksum, for the kernel to cut and complete.
+func (g *gateway) newStack(dev wgtun.Device, gso bool, opts Options) (_ *stack.Stack, _ *channel.Endpoint, err error) {
 	mtu := opts.MTU
 	if mtu == 0 {
 		if mtu, err = dev.MTU(); err != nil {
@@ -280,7 +283,18 @@ func (g *gateway) newStack(dev wgtun.Device, opts Options) (_ *stack.Stack, _ *c
 		return nil, nil, fmt.Errorf("stack: enable TCP SACK: %s", e)
 	}
 	ep := channel.New(opts.linkQueueLen(), uint32(mtu), "")
-	if e := s.CreateNIC(nicID, ep); e != nil {
+	var link stack.LinkEndpoint = ep
+	if gso {
+		// readVnet checks the transport checksums the kernel does not.
+		ep.LinkEPCapabilities |= stack.CapabilityRXChecksumOffload
+		ep.SupportedGSOKind = stack.HostGSOSupported
+		link = gsoEndpoint{ep}
+	} else {
+		// Without the kernel to cut them, the stack's TCP builds the segments of up to 64 KiB of data at once, each within the MTU, which writePackets writes in one batch.
+		ep.SupportedGSOKind = stack.GVisorGSOSupported
+		link = gsoEndpoint{ep}
+	}
+	if e := s.CreateNIC(nicID, link); e != nil {
 		return nil, nil, fmt.Errorf("stack: create NIC: %s", e)
 	}
 	if e := s.SetPromiscuousMode(nicID, true); e != nil {
@@ -305,6 +319,11 @@ func (g *gateway) newStack(dev wgtun.Device, opts Options) (_ *stack.Stack, _ *c
 	}
 	return s, ep, nil
 }
+
+// gsoEndpoint is a channel endpoint whose GSO packets take up to 64 KiB, as the kernel cuts them, where channel's own take 32.
+type gsoEndpoint struct{ *channel.Endpoint }
+
+func (gsoEndpoint) GSOMaxSize() uint32 { return 1<<16 - 1 }
 
 func addrPort(addr tcpip.Address, port uint16) netip.AddrPort {
 	ip, _ := netip.AddrFromSlice(addr.AsSlice())
