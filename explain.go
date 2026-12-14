@@ -78,9 +78,3 @@ func processRules(rules []Rule) []Rule {
 	}
 	return kept
 }
-
-// passesAll reports whether r lets through all the traffic to its destinations, which rule.Routes of netflow leaves to the routes of the system: it lets traffic through and matches it by its destinations alone.
-func passesAll(r Rule) bool {
-	return r.Action == ActionPass && r.Network == AnyNetwork && r.Protocol == AnyProtocol && len(r.Domains) == 0 &&
-		len(r.Ports) == 0 && len(r.SourcePorts) == 0 && r.AnySource()
-}
