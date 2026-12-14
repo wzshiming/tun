@@ -9,16 +9,27 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 
+	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/capture"
 )
 
-// receive queues d on the live session of key, first starting it and its flow, whose conn newConn makes, if none is live; once Serve is shutting down it drops d instead.
+// receive queues d on the live session of key, first starting it and its flow if none is live; once Serve is shutting down it drops d instead.
+// newConn makes the conn of a new session, and quotes the packet of d as quote does, for an ICMP error refusing the flow.
 // The session's replies share the routeCache newConn gets, which is released once the flow ends.
-func receive[K comparable](g *gateway, t *capture.Sessions[K, struct{}], key K, d capture.Datagram, network string, target, client netip.AddrPort, newConn func(*capture.Session, *routeCache) net.Conn) {
+// Reject closes the session, which drops its datagrams, and RejectICMP sends the ICMP error before it does.
+func receive[K comparable](g *gateway, t *capture.Sessions[K, struct{}], key K, d capture.Datagram, network string, target, client netip.AddrPort, newConn func(*capture.Session, *routeCache) (conn net.Conn, quoted []byte)) {
 	c, _, evicted, ok := t.Session(key, func(c *capture.Session) struct{} {
 		routes := &routeCache{s: g.s}
-		conn := newConn(c, routes)
-		f := capture.NewFlow(network, target, client, func() (net.Conn, error) { return conn, nil }, capture.Refuse{Reject: func() { c.Close() }})
+		conn, quoted := newConn(c, routes)
+		f := capture.NewFlow(network, target, client, func() (net.Conn, error) { return conn, nil }, capture.Refuse{
+			Reject: func() { c.Close() },
+			RejectICMP: func(e netflow.ICMPError) {
+				defer c.Close()
+				if err := writeICMPError(nil, routes, netProtoOf(client.Addr()), target.Addr(), client.Addr(), e, quoted); err != nil {
+					g.logf("%s -> %s %s: failed to refuse with %v: %v", client, network, target, e, err)
+				}
+			},
+		})
 		g.flows.Go(func() {
 			defer routes.release()
 			capture.Serve(g.ctx, g.handler, f, 0, g.logger)
@@ -76,7 +87,7 @@ func (c *routeCache) release() {
 	}
 }
 
-// writePacket sends payload from src to dst, over a route from routes, under a transport header of hdrLen bytes, which fill writes, and touches c once it is sent.
+// writePacket sends payload from src to dst, over a route from routes, under a transport header of hdrLen bytes, which fill writes, and touches c, if not nil, once it is sent.
 func writePacket(c *capture.Session, routes *routeCache, netProto tcpip.NetworkProtocolNumber, transProto tcpip.TransportProtocolNumber, src, dst netip.Addr, hdrLen int, payload []byte, fill func(route *stack.Route, pkt *stack.PacketBuffer, hdr []byte)) tcpip.Error {
 	route, e := routes.get(netProto, src, dst)
 	if e != nil {
@@ -93,6 +104,8 @@ func writePacket(c *capture.Session, routes *routeCache, netProto tcpip.NetworkP
 	if e := route.WritePacket(stack.NetworkHeaderParams{Protocol: transProto, TTL: route.DefaultTTL()}, pkt); e != nil {
 		return e
 	}
-	c.Touch()
+	if c != nil {
+		c.Touch()
+	}
 	return nil
 }

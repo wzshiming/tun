@@ -1,6 +1,8 @@
 package stack
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"math"
 	"net"
@@ -11,6 +13,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 
+	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/capture"
 )
 
@@ -30,9 +33,10 @@ func (g *gateway) handleUDP(id stack.TransportEndpointID, pkt *stack.PacketBuffe
 	}
 	d := capture.Datagram{Payload: pkt.Data().AsRange().ToSlice(), Target: addrPort(id.LocalAddress, id.LocalPort)}
 	client := addrPort(id.RemoteAddress, id.RemotePort)
-	receive(g, &g.udp, client, d, "udp", d.Target, client, func(c *capture.Session, routes *routeCache) net.Conn {
+	receive(g, &g.udp, client, d, "udp", d.Target, client, func(c *capture.Session, routes *routeCache) (net.Conn, []byte) {
 		reply := udpReply{session: c, routes: routes, netProto: pkt.NetworkProtocolNumber, client: client}
-		return &capture.PacketConn{Session: c, Client: client, Target: d.Target, WriteFrom: reply.writeFrom}
+		conn := &capture.PacketConn{Session: c, Client: client, Target: d.Target, WriteFrom: reply.writeFrom, SendICMP: reply.sendICMP}
+		return conn, quote(reply.netProto, header.UDPProtocolNumber, client.Addr(), d.Target.Addr(), append(bytes.Clone(pkt.TransportHeader().Slice()), d.Payload...))
 	})
 	return true
 }
@@ -45,19 +49,35 @@ type udpReply struct {
 	client   netip.AddrPort
 }
 
+// sendICMP sends the client the ICMP error e from target, about a datagram it sent there, a specified address of the client's IP family.
+func (c udpReply) sendICMP(e netflow.ICMPError, target netip.AddrPort) error {
+	if err := c.checkSource(target.Addr().Unmap()); err != nil {
+		return fmt.Errorf("stack: write icmp from %v: %w", target, err)
+	}
+	quoted := quote(c.netProto, header.UDPProtocolNumber, c.client.Addr(), target.Addr(), udpHeader(c.client.Port(), target.Port()))
+	return writeICMPError(c.session, c.routes, c.netProto, target.Addr(), c.client.Addr(), e, quoted)
+}
+
+// checkSource checks that ip, the source of a packet to the client, is a specified address of the client's IP family.
+func (c udpReply) checkSource(ip netip.Addr) error {
+	if ip.IsUnspecified() {
+		return errors.New("unspecified address")
+	}
+	if (c.netProto == header.IPv4ProtocolNumber) != ip.Is4() {
+		return fmt.Errorf("not of the IP family of client %v", c.client)
+	}
+	return nil
+}
+
 // writeFrom sends b to the client as a datagram from src, a specified address of the client's IP family.
 func (c udpReply) writeFrom(b []byte, src netip.AddrPort) (int, error) {
-	ip, maxSize := src.Addr().Unmap(), 65527
-	if ip.IsUnspecified() {
-		return 0, fmt.Errorf("stack: write udp from unspecified address %v", src)
+	ip := src.Addr().Unmap()
+	if err := c.checkSource(ip); err != nil {
+		return 0, fmt.Errorf("stack: write udp from %v: %w", src, err)
 	}
+	maxSize := 65527
 	if c.netProto == header.IPv4ProtocolNumber {
 		maxSize = 65507
-		if !ip.Is4() {
-			return 0, fmt.Errorf("stack: write udp from %v to IPv4 client %v", src, c.client)
-		}
-	} else if !ip.Is6() {
-		return 0, fmt.Errorf("stack: write udp from %v to IPv6 client %v", src, c.client)
 	}
 	if len(b) > maxSize {
 		return 0, fmt.Errorf("stack: write udp from %v: %d-byte datagram exceeds %d bytes", src, len(b), maxSize)
