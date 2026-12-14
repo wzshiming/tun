@@ -21,8 +21,8 @@ import (
 	"github.com/wzshiming/netflow/handler/tcp"
 	"github.com/wzshiming/netflow/handler/udp"
 	"github.com/wzshiming/netflow/netset"
+	"github.com/wzshiming/netflow/rule"
 	"github.com/wzshiming/tun/bypass"
-	"github.com/wzshiming/tun/internal/rules"
 	"github.com/wzshiming/tun/internal/unrouted"
 
 	"github.com/wzshiming/tun/internal/engine"
@@ -293,12 +293,12 @@ func Serve(ctx context.Context, d wgtun.Device, handler netflow.Handler, opts Op
 			}
 			direct = directHandler(dev.Routes)
 		}
-		h, err := rules.Handler(handler, rules.Config{Rules: opts.Rules, Sets: opts.Sets, SniffTimeout: opts.SniffTimeout, Direct: direct})
-		if err != nil {
+		if err := rule.Check(opts.Rules, opts.Sets); err != nil {
 			d.Close()
 			return fmt.Errorf("tun: %w", err)
 		}
-		handler = h
+		m := rule.NewMatcher(opts.Rules, opts.Sets)
+		handler = &rule.Handler{Matcher: func() *rule.Matcher { return m }, Capture: handler, Pass: direct, SniffTimeout: opts.SniffTimeout}
 	}
 	return stack.Serve(ctx, d, handler, stack.Options{
 		MTU: opts.MTU, AnswerTimeout: opts.AnswerTimeout, KeepAliveIdle: opts.KeepAliveIdle, KeepAliveInterval: opts.KeepAliveInterval,
