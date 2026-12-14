@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"maps"
 	"net/netip"
@@ -56,6 +57,8 @@ type settings struct {
 	relay relay.Config
 	// clean removes what an earlier run left behind and exits.
 	clean bool
+	// explain prints how the traffic splits between the routes and the rules of the process and exits, see tun.Explain.
+	explain bool
 }
 
 func main() {
@@ -142,6 +145,7 @@ func main() {
 	})
 	flag.IntVar(&s.serve.LinkQueueLen, "link-queue-len", 0, "most packets held for the device to write, one more dropped (0 means 1024)")
 	flag.BoolVar(&s.clean, "clean", false, "remove what an earlier run that was killed left behind, the policy rules of its -addr on Linux, and exit")
+	flag.BoolVar(&s.explain, "explain", false, "print the routes the TUN would take and the rules the process would still decide its flows by, without opening anything or needing privileges, and exit")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		fmt.Fprintf(os.Stderr, "tun: unexpected argument %q\n", flag.Arg(0))
@@ -164,6 +168,13 @@ func main() {
 		s.relay.Echo = append(s.relay.Echo, address.Addr())
 	}
 	s.relay.ReadyAddrs = capturedAddrs(s.serve, readyAddrs(cfg.Addresses), s.relay.ReadyPort)
+	if s.explain {
+		if err := explain(os.Stdout, *cfg, s.serve); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	// SIGHUP is sent when the terminal goes away; a process that died of it would not close the device, nor say the interface is down.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
@@ -179,6 +190,16 @@ func main() {
 		stop()
 		os.Exit(1)
 	}
+}
+
+// explain writes how a TUN of cfg served with opts splits its traffic between the routes and the process to w, see tun.Explain.
+func explain(w io.Writer, cfg tun.Config, opts tun.Options) error {
+	e, err := tun.Explain(cfg, opts)
+	if err != nil {
+		return err
+	}
+	_, err = io.WriteString(w, e.String())
+	return err
 }
 
 func run(ctx context.Context, s settings) error {

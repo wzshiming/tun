@@ -1,0 +1,65 @@
+package tun
+
+import (
+	"net/netip"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func parseTestRules(t *testing.T, texts ...string) []Rule {
+	t.Helper()
+	var rules []Rule
+	for _, text := range texts {
+		r, err := ParseRule(text)
+		if err != nil {
+			t.Fatalf("ParseRule(%q): %v", text, err)
+		}
+		rules = append(rules, r)
+	}
+	return rules
+}
+
+// TestExplain checks the routes and the rules of the process of a TUN: the routes of the Config merged, and the rules the process decides by.
+func TestExplain(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Routes = []netip.Prefix{netip.MustParsePrefix("203.0.113.0/25"), netip.MustParsePrefix("203.0.113.128/25")}
+	opts := Options{Rules: parseTestRules(t, "pass->@reserved", "reject:quic", "web=tcp->1.2.3.0/24:80", "tcp", "pass:udp")}
+	e, err := Explain(cfg, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}; !slices.Equal(e.Routes, want) {
+		t.Errorf("Routes = %v, want %v", e.Routes, want)
+	}
+	var process []string
+	for _, r := range e.Process {
+		process = append(process, r.String())
+	}
+	if want := []string{"reject:quic", "web=tcp->1.2.3.0/24:80", "tcp"}; !e.Rules || !slices.Equal(process, want) {
+		t.Errorf("Rules, Process = %v, %q; want true, %q", e.Rules, process, want)
+	}
+	if text := e.String(); !strings.Contains(text, "routes:\n  203.0.113.0/24\n") || !strings.Contains(text, "\nprocess:\n  reject:quic\n  web=tcp->1.2.3.0/24:80\n  tcp\n") {
+		t.Errorf("String() =\n%s", text)
+	}
+
+	e, err = Explain(cfg, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Rules || e.Process != nil || !strings.Contains(e.String(), "every flow the routes take goes to the handler") {
+		t.Errorf("Explain without rules = %+v:\n%s", e, e)
+	}
+}
+
+// TestExplainRefuses checks that Explain refuses a Config Open would refuse, and rules Serve would.
+func TestExplainRefuses(t *testing.T) {
+	cfg := DefaultConfig()
+	if _, err := Explain(cfg, Options{Rules: parseTestRules(t, "tcp->@office")}); err == nil {
+		t.Error("Explain of a rule of a set no Sets has succeeded")
+	}
+	cfg.MTU = 1
+	if _, err := Explain(cfg, Options{}); err == nil {
+		t.Error("Explain of an MTU of 1 succeeded")
+	}
+}

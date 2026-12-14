@@ -381,3 +381,18 @@ func TestFlagRoutes(t *testing.T) {
 		}
 	}
 }
+
+// TestExplain checks what -explain prints: the routes and the rules of the process, see tun.Explain.
+func TestExplain(t *testing.T) {
+	r, err := tun.ParseRule("reject:quic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	if err := explain(&out, tun.DefaultConfig(), tun.Options{Rules: []tun.Rule{r}}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "routes:\n") || !strings.Contains(out.String(), "\nprocess:\n  reject:quic\n") {
+		t.Errorf("explain printed:\n%s", out.String())
+	}
+}
