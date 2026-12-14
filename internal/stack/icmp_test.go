@@ -6,10 +6,14 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"reflect"
 	"testing"
 	"time"
+	"unsafe"
 
+	"golang.zx2c4.com/wireguard/tun/netstack"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
+	"gvisor.dev/gvisor/pkg/waiter"
 
 	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/handler/icmp"
@@ -234,6 +238,23 @@ func TestICMPSessionBeyondTheLimitEndsTheOneIdleLongest(t *testing.T) {
 	}
 }
 
+// testPingReading waits until the reader of conn waits for a reply.
+// A gVisor ping endpoint wakes its readers only when a reply comes to an empty queue, and PingConn.ReadFrom waits to be woken before it reads,
+// so a reply that came before the reader waits stays queued, unread, and so does every reply after it, as none comes to an empty queue.
+func testPingReading(t *testing.T, conn *netstack.PingConn) {
+	t.Helper()
+	wq := reflect.ValueOf(conn).Elem().FieldByName("wq")
+	if !wq.IsValid() || wq.Type() != reflect.TypeFor[waiter.Queue]() {
+		t.Fatal("netstack.PingConn has no waiter.Queue field wq to see its reader wait on")
+	}
+	q := (*waiter.Queue)(unsafe.Pointer(wq.UnsafeAddr()))
+	for limit := time.Now().Add(testWait); q.Events()&waiter.ReadableEvents == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(limit) {
+			t.Fatalf("the reader of a ping conn did not wait for a reply within %v", testWait)
+		}
+	}
+}
+
 // testPing returns the first echo reply that echo requests from src to dst, carrying "test", get within wait, or nil.
 func testPing(t *testing.T, env *testEnv, src, dst netip.Addr, wait time.Duration) []byte {
 	t.Helper()
@@ -268,7 +289,8 @@ func testPing(t *testing.T, env *testEnv, src, dst netip.Addr, wait time.Duratio
 		conn.Close()
 		<-reading
 	}()
-	// PingConn.ReadFrom misses a reply that arrives before it waits, so keep sending until one is read.
+	testPingReading(t, conn)
+	// Keep sending, in case a request is lost, until a reply is read.
 	echo := []byte{request, 0, 0, 0, 0, 0, 0, 0, 't', 'e', 's', 't'}
 	timeout := time.NewTimer(wait)
 	defer timeout.Stop()
