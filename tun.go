@@ -213,6 +213,7 @@ const (
 	// A family whose subnet holds no other address, a /32 or a /128, is left to gVisor, as is IPv6 TCP behind an extension header; an IPv4 fragment of TCP is dropped.
 	// The port of a connection stays taken for two minutes once its flow is over, so a family serves at most 64512 connections opened within two minutes.
 	// Serve keeps the addresses it started with: Reconfigure changing them leaves the TCP of the new ones unserved.
+	// On Windows, Open adds a firewall rule that lets TCP in from the peer of each address to the address, which closing the Device removes, and Reconfigure follows.
 	StackMixed = stack.StackMixed
 )
 

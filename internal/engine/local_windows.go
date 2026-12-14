@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"fmt"
+	"slices"
 
 	"github.com/wzshiming/tun/internal/guid"
 	"github.com/wzshiming/tun/internal/ipconfig"
@@ -31,8 +33,24 @@ func openLocal(ctx context.Context, cfg Config) (*Device, error) {
 		dev.Close()
 		return nil, err
 	}
-	ld := newLiveDevice(dev, cfg.MTU, nil)
+	// The rule only matters to the mixed stack, so failing to add it only warns.
+	if err := allowPeers(name, heldOf(cfg, warnings).Addresses); err != nil {
+		warnings = append(warnings, fmt.Sprintf("firewall: %v", err))
+	}
+	ld := newLiveDevice(dev, cfg.MTU, func() error {
+		removePeers(name)
+		return nil
+	})
 	ops := viaOps(ipconfig.LUID(dev.LUID()))
+	ops.after = func(_ context.Context, from, to Config) string {
+		if slices.Equal(from.Addresses, to.Addresses) {
+			return ""
+		}
+		if err := allowPeers(name, to.Addresses); err != nil {
+			return fmt.Sprintf("firewall: %v", err)
+		}
+		return ""
+	}
 	l := newLive(cfg, heldOf(cfg, warnings), ld, func(ctx context.Context, now held, to Config) (*held, []string, error) {
 		return applyLocal(ctx, ops, cfg, now, to)
 	})
