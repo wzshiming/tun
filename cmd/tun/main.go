@@ -107,7 +107,7 @@ func main() {
 	if len(addrs) != 0 {
 		cfg.Addresses = addrs
 	}
-	cfg.Routes = captureRoutes(cfg.Addresses, routes.get(), excluded.get())
+	cfg.Routes = captureRoutes(cfg.Addresses, routes.Values(), excluded.Values())
 	s.serve.MTU = cfg.MTU
 	// The OS that routes the device's own addresses into it expects them to answer ICMP echo, and the ready page is next to them.
 	for _, address := range cfg.Addresses {
@@ -167,18 +167,18 @@ func run(ctx context.Context, s settings) error {
 
 // describedList is a list of prefixes whose usage describes its defaults rather than list them.
 type describedList struct {
-	*list[netip.Prefix]
+	*flags.List[netip.Prefix]
 	defaults string
 }
 
 func (l *describedList) String() string {
 	switch {
-	case l == nil || l.list == nil:
+	case l == nil || l.List == nil:
 		return ""
-	case !l.set:
+	case !l.IsSet():
 		return l.defaults
 	}
-	return l.list.String()
+	return l.List.String()
 }
 
 // familiesRoute stands in -route for the whole of each family of -addr, which captureRoutes puts in its place once -addr is known: no prefix the flag parses is invalid.
@@ -186,8 +186,8 @@ var familiesRoute netip.Prefix
 
 // newRouteFlags returns the values of -route, by default the whole of each family of -addr, and -exclude, by default tun.DefaultExclude.
 func newRouteFlags() (routes, excluded *describedList) {
-	return &describedList{newPrefixList([]netip.Prefix{familiesRoute}), "each family of -addr"},
-		&describedList{newPrefixList(tun.DefaultExclude().Prefixes()), "the blocks no route reaches, loopback, link-local and multicast, but NAT64"}
+	return &describedList{flags.NewPrefixList([]netip.Prefix{familiesRoute}), "each family of -addr"},
+		&describedList{flags.NewPrefixList(tun.DefaultExclude().Prefixes()), "the blocks no route reaches, loopback, link-local and multicast, but NAT64"}
 }
 
 // captureRoutes returns the routes of the flags: those of -route, with the whole of each family of addresses for familiesRoute, less those of -exclude.
