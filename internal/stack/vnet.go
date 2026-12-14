@@ -61,10 +61,10 @@ func (h vnetHdr) encode(b []byte) {
 }
 
 // vnetHdrOf returns the header that hands pkt, which the stack sent, to the kernel: its TCP checksum partial and its segments to cut, as gVisor's fdbased endpoint writes it.
-// It reports false for a packet the stack completed itself, which needs no header but an empty one.
+// It reports false for a packet the stack completed itself, which needs no header but an empty one, its segments cut too.
 func vnetHdrOf(pkt *stack.PacketBuffer) (vnetHdr, bool) {
 	gso := pkt.GSOOptions
-	if gso.Type == stack.GSONone {
+	if gso.Type != stack.GSOTCPv4 && gso.Type != stack.GSOTCPv6 {
 		return vnetHdr{}, false
 	}
 	h := vnetHdr{hdrLen: uint16(pkt.HeaderSize())}
@@ -73,10 +73,8 @@ func vnetHdrOf(pkt *stack.PacketBuffer) (vnetHdr, bool) {
 		h.csumStart, h.csumOffset = gso.L3HdrLen, gso.CsumOffset
 	}
 	if pkt.Data().Size() > int(gso.MSS) {
-		switch gso.Type {
-		case stack.GSOTCPv4:
-			h.gsoType = vnetGSOTCPv4
-		case stack.GSOTCPv6:
+		h.gsoType = vnetGSOTCPv4
+		if gso.Type == stack.GSOTCPv6 {
 			h.gsoType = vnetGSOTCPv6
 		}
 		h.gsoSize = gso.MSS

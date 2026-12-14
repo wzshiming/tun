@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,8 +25,7 @@ import (
 )
 
 const (
-	testMTU   = 1500
-	testBatch = 4
+	testMTU = 1500
 	// testWait bounds every wait for something that must happen.
 	testWait = 10 * time.Second
 	// testQuiet is how long the client stack must stay silent before it is closed.
@@ -33,11 +33,20 @@ const (
 )
 
 var (
+	// testBatch is the BatchSize of the fake device; STACK_TEST_BATCH=1 has Serve read it ahead of the stack, as it does a TUN of macOS or Windows.
+	testBatch   = testBatchOf(os.Getenv("STACK_TEST_BATCH"))
 	testClient4 = netip.MustParseAddr("10.0.0.2")
 	testClient6 = netip.MustParseAddr("fd00::2")
 	// testAddresses are the device's addresses of StackMixed: the client's, as a system's own sockets take those of the TUN.
 	testAddresses = []netip.Prefix{netip.PrefixFrom(testClient4, 24), netip.PrefixFrom(testClient6, 64)}
 )
+
+func testBatchOf(s string) int {
+	if n, err := strconv.Atoi(s); err == nil && n > 0 {
+		return n
+	}
+	return 4
+}
 
 // fakeDevice is the tun.Device handed to Serve, wired back-to-back to a netstack client device.
 type fakeDevice struct {

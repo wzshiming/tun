@@ -289,6 +289,10 @@ func (g *gateway) newStack(dev wgtun.Device, gso bool, opts Options) (_ *stack.S
 		ep.LinkEPCapabilities |= stack.CapabilityRXChecksumOffload
 		ep.SupportedGSOKind = stack.HostGSOSupported
 		link = gsoEndpoint{ep}
+	} else {
+		// Without the kernel to cut them, the stack's TCP builds the segments of up to 64 KiB of data at once, each within the MTU, which writePackets writes in one batch.
+		ep.SupportedGSOKind = stack.GVisorGSOSupported
+		link = gsoEndpoint{ep}
 	}
 	if e := s.CreateNIC(nicID, link); e != nil {
 		return nil, nil, fmt.Errorf("stack: create NIC: %s", e)

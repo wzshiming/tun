@@ -17,47 +17,138 @@ import (
 const offset = 16
 
 // readPackets hands the packets of dev to the stack, but for those sys, unless nil, takes: it writes those it rewrites back to dev with write, in batches.
+// The TCP segments of a flow read together reach the stack merged, as coalesceTCP merges them.
 // A write that fails loses its batch, which logf reports once for the failures in a row.
-// With vnet, the file of dev when it carries virtio-net headers, it reads the packets whole instead, as readVnet does.
+// With vnet, the file of dev when it carries virtio-net headers, it reads the packets whole instead, as readVnet does;
+// a dev that reads one packet at a time is read ahead of the stack, as readAhead does.
 func readPackets(dev wgtun.Device, vnet *os.File, ep *channel.Endpoint, sys *systemTCP, write func([][]byte) error, logf func(format string, args ...any)) error {
 	if vnet != nil {
 		return readVnet(vnet, ep, sys, logf)
+	}
+	h := &packetHandler{inject: func(packet []byte) { injectPacket(ep, packet) }, sys: sys, write: write, logf: logf}
+	if dev.BatchSize() == 1 {
+		return readAhead(dev, readAheadSlots, h)
 	}
 	bufs := make([][]byte, dev.BatchSize())
 	for i := range bufs {
 		bufs[i] = make([]byte, offset+65535)
 	}
 	sizes := make([]int, len(bufs))
-	out := make([][]byte, 0, len(bufs))
-	failing := false
 	for {
 		n, err := dev.Read(bufs, sizes, offset)
-		out = out[:0]
 		for i := range n {
-			packet := bufs[i][offset : offset+sizes[i]]
-			if sys != nil {
-				switch sys.route(packet, false) {
-				case toDevice:
-					out = append(out, bufs[i][:offset+sizes[i]])
-					continue
-				case dropped:
-					continue
-				}
-			}
-			injectPacket(ep, packet)
+			h.add(bufs[i], sizes[i])
 		}
-		if len(out) > 0 {
-			werr := write(out)
-			if werr != nil && !failing {
-				logf("failed to write %d packets of the system's TCP to the device, which are lost: %v", len(out), werr)
-			}
-			failing = werr != nil
-		}
+		h.flush()
 		// ErrTooManySegments comes with the segments that fit; only the rest of the GSO packet is lost.
 		if err != nil && !errors.Is(err, wgtun.ErrTooManySegments) {
 			return err
 		}
 	}
+}
+
+// readAheadSlots is how many packets readAhead reads ahead of the stack.
+const readAheadSlots = 64
+
+// readAhead reads dev, which reads one packet at a time, into slots buffers in a goroutine of its own, while h takes the packets read before, all of those read by then at once:
+// the device's reads go on while the stack takes a packet, and the stack takes the segments of a flow that came in the meantime as one.
+func readAhead(dev wgtun.Device, slots int, h *packetHandler) error {
+	type read struct {
+		buf  []byte
+		size int
+	}
+	free := make(chan []byte, slots)
+	for range slots {
+		free <- make([]byte, offset+65535)
+	}
+	full := make(chan read, slots)
+	readErr := make(chan error, 1)
+	go func() {
+		bufs, sizes := make([][]byte, 1), make([]int, 1)
+		for {
+			bufs[0] = <-free
+			n, err := dev.Read(bufs, sizes, offset)
+			if n == 1 {
+				full <- read{bufs[0], sizes[0]}
+			} else {
+				free <- bufs[0]
+			}
+			if err != nil && !errors.Is(err, wgtun.ErrTooManySegments) {
+				readErr <- err
+				close(full)
+				return
+			}
+		}
+	}()
+	taken := make([][]byte, 0, slots)
+	for {
+		r, ok := <-full
+		for ok {
+			h.add(r.buf, r.size)
+			taken = append(taken, r.buf)
+			select {
+			case r, ok = <-full:
+				continue
+			default:
+			}
+			break
+		}
+		h.flush()
+		for _, buf := range taken {
+			free <- buf
+		}
+		taken = taken[:0]
+		if !ok {
+			return <-readErr
+		}
+	}
+}
+
+// packetHandler hands the packets read from the device to the stack, a batch at a time, but for those sys, unless nil, takes, which it writes back to the device with write.
+type packetHandler struct {
+	inject  func(packet []byte)
+	sys     *systemTCP
+	write   func([][]byte) error
+	logf    func(format string, args ...any)
+	failing bool
+	out     [][]byte
+	stack   [][]byte
+}
+
+// add takes the packet of size bytes at offset in buf, whose capacity is offset+65535 bytes, into the batch.
+func (h *packetHandler) add(buf []byte, size int) {
+	packet := buf[offset : offset+size]
+	if h.sys != nil {
+		switch h.sys.route(packet, false) {
+		case toDevice:
+			h.out = append(h.out, buf[:offset+size])
+			return
+		case dropped:
+			return
+		}
+	}
+	h.stack = append(h.stack, packet)
+}
+
+// flush writes the packets of the batch for the device, and injects those for the stack, their TCP segments merged.
+func (h *packetHandler) flush() {
+	if len(h.out) > 0 {
+		werr := h.write(h.out)
+		if werr != nil && !h.failing {
+			h.logf("failed to write %d packets of the system's TCP to the device, which are lost: %v", len(h.out), werr)
+		}
+		h.failing = werr != nil
+		clear(h.out)
+		h.out = h.out[:0]
+	}
+	if len(h.stack) > 1 {
+		h.stack = coalesceTCP(h.stack)
+	}
+	for _, packet := range h.stack {
+		h.inject(packet)
+	}
+	clear(h.stack)
+	h.stack = h.stack[:0]
 }
 
 // readVnet hands the packets of f, a Linux TUN that carries virtio-net headers, to the stack whole, but for those sys, unless nil, takes, which it writes back to f with their headers.
