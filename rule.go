@@ -25,7 +25,7 @@ const (
 	ActionCapture = rule.Capture
 	// ActionPass lets the flow reach its destination: Serve relays it there off the TUN, with Options.Direct.
 	ActionPass = rule.Pass
-	// ActionReject refuses the flow: Serve resets a TCP connection and answers the datagrams of a UDP flow with ICMP port unreachable, as a nil handler does.
+	// ActionReject refuses the flow: Serve resets a TCP connection, which tells the client at once, and drops the datagrams of a UDP flow, which an unconnected socket would not learn of from an ICMP port unreachable message anyway.
 	ActionReject = rule.Reject
 )
 

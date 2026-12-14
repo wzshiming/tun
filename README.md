@@ -39,7 +39,7 @@ Both stacks also cut the per-packet work of bulk TCP:
 | --- | --- |
 | `capture` (default) | handed to the handler, with the rule's name in its ctx (`RuleName`, `RuleMux`) |
 | `pass` | relayed to its destination off the TUN, by `Options.Direct` or the dialer of package `bypass` |
-| `reject` | a TCP connection reset, a UDP flow answered with ICMP port unreachable |
+| `reject` | a TCP connection reset, a UDP flow dropped |
 
 A flow no rule matches is passed. A rule of a protocol (`tls`, `http`, `ssh`, `quic`, ...) or of domains has the flow read for `Options.SniffTimeout` before the rules decide. ICMP echo is handed to the handler whatever the rules, and without any rule every flow is.
 
