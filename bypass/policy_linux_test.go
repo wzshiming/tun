@@ -11,7 +11,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/wzshiming/netflow/defaultroute"
-	"github.com/wzshiming/tun/internal/netlink"
+	"github.com/wzshiming/netflow/defaultroute/netlink"
 )
 
 // TestDefaultInterfaceFollowsPolicyRoutingInNetns builds, in a new network namespace, a main-table default on main0 and a rule sending every lookup to a table whose default is on policy0.

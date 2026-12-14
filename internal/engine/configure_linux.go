@@ -13,7 +13,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/wzshiming/tun/internal/netlink"
+	"github.com/wzshiming/netflow/defaultroute/netlink"
 )
 
 // The capture routes go to a table of their own, which rules send this host's own traffic and the traffic it forwards to; replies to the sockets bound to another interface, as bypass binds them, are never looked up there.

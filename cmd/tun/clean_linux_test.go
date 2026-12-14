@@ -8,8 +8,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/wzshiming/netflow/defaultroute/netlink"
 	"github.com/wzshiming/tun"
-	"github.com/wzshiming/tun/internal/netlink"
 )
 
 // TestRunWithCleanCleansAndOpensNoDevice runs -clean in a new network namespace, which only root can make and where no rule is another run's.

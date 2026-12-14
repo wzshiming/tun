@@ -9,7 +9,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/wzshiming/tun/internal/netlink"
+	"github.com/wzshiming/netflow/defaultroute/netlink"
 )
 
 const ttIfName = "tun0"

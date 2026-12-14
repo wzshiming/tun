@@ -4,7 +4,7 @@ import (
 	"net"
 	"net/netip"
 
-	"github.com/wzshiming/tun/internal/netlink"
+	"github.com/wzshiming/netflow/defaultroute/netlink"
 )
 
 // ttKernelRoute returns the interface the kernel routes dst through, asked over netlink so no ip command is needed.

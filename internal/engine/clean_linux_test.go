@@ -12,9 +12,9 @@ import (
 	"github.com/wzshiming/elevate"
 	"github.com/wzshiming/netflow/netset"
 
+	"github.com/wzshiming/netflow/defaultroute/netlink"
 	"github.com/wzshiming/tun/internal/frame"
 	"github.com/wzshiming/tun/internal/hook"
-	"github.com/wzshiming/tun/internal/netlink"
 )
 
 // TestCleanRemovesTheRulesAKilledTUNLeft configures veth tt0, standing in for the TUN, in a new network namespace,

@@ -19,7 +19,7 @@ import (
 	"github.com/wzshiming/tun/internal/peer"
 	"golang.org/x/sys/unix"
 
-	"github.com/wzshiming/tun/internal/routesock"
+	"github.com/wzshiming/netflow/defaultroute/routesock"
 )
 
 func defaultTools() tools {
