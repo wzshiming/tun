@@ -121,7 +121,8 @@ func DefaultRoutes(addresses []netip.Prefix) netset.Prefixes {
 }
 
 // RuleRoutes returns the routes of a TUN of addresses that takes the destinations rules decide, the sets they name those of sets: those of DefaultRoutes that the rules route,
-// every destination a rule that captures or rejects may match, but those an earlier rule lets through whatever the traffic to them is, which stay with the routes of the system, as "pass->@reserved" keeps the reserved blocks.
+// every destination a rule that captures or rejects may match, but the wide ones an earlier rule lets through whatever the traffic to them is, IPv4 prefixes of at most 16 bits and IPv6 ones of at most 48, which stay with the routes of the system, as "pass->@reserved" keeps 10.0.0.0/8 and the other wide reserved blocks.
+// A narrower destination such a rule lets through, a single address above all, stays routed, as keeping it out would cut the routes into one for each bit of its prefix: Serve lets its traffic through off the TUN, through the interface of the default route.
 // Serve with the same Options.Rules decides then the flows the routes take, by what else the rules match: their network, ports, sources, protocol and domain.
 // Without rules it is DefaultRoutes, as Serve hands every flow to the handler without them.
 func RuleRoutes(addresses []netip.Prefix, rules []rule.Rule, sets rule.Sets) netset.Prefixes {

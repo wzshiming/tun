@@ -95,7 +95,7 @@ func main() {
 		"The rules are evaluated in their order, the first rule that matches decides: a capture rule hands the flow to the handler, which relays it, mirrors its DNS and logs it, a pass rule relays it directly, a reject rule refuses it, "+
 		"and what no rule matches is relayed directly; a rule of a protocol or of domains has the flow read for -sniff-timeout before the rules decide. "+
 		"Without any, every flow is handed to the handler; ICMP always is. "+
-		"Without -route and -exclude, the rules route into the TUN what they may capture or reject, and leave to the system's routes the destinations a pass rule lets through whatever the traffic to them is, such as 'pass->@reserved', of the families of -addr but the blocks no route reaches. "+
+		"Without -route and -exclude, the rules route into the TUN what they may capture or reject, and leave to the system's routes the wide destinations, IPv4 /16 and IPv6 /48 or wider, a pass rule lets through whatever the traffic to them is, such as those of 'pass->@reserved', narrower ones are routed and let through by the process, of the families of -addr but the blocks no route reaches. "+
 		"Such as -rule 'pass->@reserved' -rule 'reject:quic' -rule tcp -rule udp")
 	flags.Sets(flag.CommandLine, &s.serve.Sets, "-set office=10.1.0.0/16,192.0.2.7 -rule 'tcp->@office'")
 	s.relay.ICMP = true
