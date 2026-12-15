@@ -179,13 +179,13 @@ func explain(w io.Writer, cfg tun.Config, opts tun.Options) error {
 func run(ctx context.Context, s settings) error {
 	cfg := s.tun
 	if s.clean {
-		if err := elevated.Clean(ctx, cfg); err != nil {
+		if err := elevated.Clean(ctx, nil, cfg); err != nil {
 			return err
 		}
 		log.Printf("nothing of an earlier run is left")
 		return nil
 	}
-	dev, err := elevated.Open(ctx, cfg)
+	dev, err := elevated.Open(ctx, nil, cfg)
 	if err != nil {
 		return err
 	}
