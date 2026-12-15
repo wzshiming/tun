@@ -13,7 +13,7 @@ import (
 	"github.com/wzshiming/tun/internal/privileged"
 )
 
-func TestOpenWithLaunchesTheHelperWithItsLauncher(t *testing.T) {
+func TestOpenLaunchesTheHelperWithItsLauncher(t *testing.T) {
 	prev := privileged.IsElevated
 	t.Cleanup(func() { privileged.IsElevated = prev })
 	privileged.IsElevated = func() bool { return false }
@@ -26,11 +26,11 @@ func TestOpenWithLaunchesTheHelperWithItsLauncher(t *testing.T) {
 		calls = append(calls, args)
 		return nil, launched
 	}
-	if dev, err := OpenWith(t.Context(), launcher, tun.DefaultConfig()); err == nil {
+	if dev, err := Open(t.Context(), launcher, tun.DefaultConfig()); err == nil {
 		dev.Close()
-		t.Fatal("OpenWith succeeded though the launcher failed")
+		t.Fatal("Open succeeded though the launcher failed")
 	} else if !errors.Is(err, launched) {
-		t.Errorf("OpenWith = %v, want the error of the launcher", err)
+		t.Errorf("Open = %v, want the error of the launcher", err)
 	}
 	if len(calls) == 0 || len(calls[0]) == 0 || calls[0][0] != Command {
 		t.Errorf("the launcher got %q, want the helper's arguments, beginning with %s", calls, Command)

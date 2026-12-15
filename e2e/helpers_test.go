@@ -101,7 +101,7 @@ func ttWaitFor(t *testing.T, timeout time.Duration, cond func() bool, msg string
 // ttOpen opens cfg's TUN and fails t on an error; the TUN closes when t ends or after 3 minutes.
 func ttOpen(t *testing.T, ctx context.Context, cfg tun.Config) *tun.Device {
 	t.Helper()
-	dev, err := elevated.Open(ctx, cfg)
+	dev, err := elevated.Open(ctx, nil, cfg)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
