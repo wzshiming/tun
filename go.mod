@@ -3,7 +3,7 @@ module github.com/wzshiming/tun
 go 1.27.3
 
 require (
-	github.com/wzshiming/elevate v0.0.0-20261212132807-6f1572b7a545
+	github.com/wzshiming/elevate v0.0.0-20261215104939-4b2580eafc34
 	github.com/wzshiming/netflow v0.0.0-20261215062854-f098552edbd7
 	github.com/wzshiming/netflow/defaultroute v0.0.0-20261214083439-13d5704fccdb
 	github.com/wzshiming/netflow/netset v0.0.0-20261214073550-19e61a677941
