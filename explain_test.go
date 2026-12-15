@@ -38,10 +38,10 @@ func TestExplain(t *testing.T) {
 	for _, r := range e.Process {
 		process = append(process, r.String())
 	}
-	if want := []string{"reject:quic", "web=tcp->1.2.3.0/24:80", "tcp"}; !e.Rules || !slices.Equal(process, want) {
+	if want := []string{"pass->@reserved", "reject:quic", "web=tcp->1.2.3.0/24:80", "tcp"}; !e.Rules || !slices.Equal(process, want) {
 		t.Errorf("Rules, Process = %v, %q; want true, %q", e.Rules, process, want)
 	}
-	if text := e.String(); !strings.Contains(text, "routes:\n  203.0.113.0/24\n") || !strings.Contains(text, "\nprocess:\n  reject:quic\n  web=tcp->1.2.3.0/24:80\n  tcp\n") {
+	if text := e.String(); !strings.Contains(text, "routes:\n  203.0.113.0/24\n") || !strings.Contains(text, "\nprocess:\n  pass->@reserved\n  reject:quic\n  web=tcp->1.2.3.0/24:80\n  tcp\n") {
 		t.Errorf("String() =\n%s", text)
 	}
 
@@ -66,7 +66,7 @@ func TestExplainRefuses(t *testing.T) {
 	}
 }
 
-// TestProcessRules checks the rules the process decides by: none without a rule that captures or rejects, the rules after the last of them dropped, and the rules that pass all the traffic to their destinations dropped before the first, the routes leave that traffic out already.
+// TestProcessRules checks the rules the process decides by: none without a rule that captures or rejects, the rules after the last of them dropped, and the rules that pass all the traffic to wide destinations dropped before the first, the routes leave that traffic out already, while those of a narrow destination, which the routes take, are kept.
 func TestProcessRules(t *testing.T) {
 	for _, c := range []struct {
 		rules []string
@@ -77,9 +77,10 @@ func TestProcessRules(t *testing.T) {
 		{[]string{"tcp"}, []string{"tcp"}},
 		{[]string{"pass->10.0.0.0/8", "pass:udp", "reject:quic", "pass->@reserved", "tcp", "pass:udp"}, []string{"pass:udp", "reject:quic", "pass->@reserved", "tcp"}},
 		{[]string{"pass->10.0.0.0/8:53", "capture"}, []string{"pass->10.0.0.0/8:53", "capture"}},
+		{[]string{"pass->10.0.0.0/8", "pass->192.0.2.7", "pass->2001:db8::/32", "pass->2001:db8:1::/64", "tcp"}, []string{"pass->192.0.2.7", "pass->2001:db8:1::/64", "tcp"}},
 	} {
 		var got []string
-		for _, r := range processRules(parseTestRules(t, c.rules...)) {
+		for _, r := range processRules(parseTestRules(t, c.rules...), nil) {
 			got = append(got, r.String())
 		}
 		if !slices.Equal(got, c.want) {

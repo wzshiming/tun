@@ -16,7 +16,8 @@ type Explanation struct {
 	// Rules tells whether Serve decides by rules: without Options.Rules it hands every flow to the handler, and Process is nil.
 	Rules bool
 	// Process are the rules Serve still decides the flows the routes take by, in order: the routes take traffic by its destination alone, the rules decide the rest, its network, ports, sources, protocol and domain.
-	// The rules that let through all the traffic to their destinations before the first rule that captures or rejects are left out, the destinations of RuleRoutes leave their traffic to the routes of the system; so are the rules after the last that captures or rejects, Serve lets through what no rule matches all the same.
+	// The rules that let through all the traffic to their destinations before the first rule that captures or rejects are left out when RuleRoutes leaves all of their destinations to the routes of the system, as it does wide ones;
+	// one of a narrow destination, such as a single address, is kept, the routes take its traffic and Serve lets it through. So are the rules after the last that captures or rejects left out, Serve lets through what no rule matches all the same.
 	// Nil when no rule captures or rejects.
 	Process []rule.Rule
 }
@@ -31,7 +32,7 @@ func Explain(cfg Config, opts Options) (Explanation, error) {
 		if err := rule.Check(opts.Rules, opts.Sets); err != nil {
 			return Explanation{}, fmt.Errorf("tun: %w", err)
 		}
-		e.Process = processRules(opts.Rules)
+		e.Process = processRules(opts.Rules, opts.Sets)
 	}
 	return e, nil
 }
@@ -60,7 +61,7 @@ func (e Explanation) String() string {
 }
 
 // processRules returns the rules Serve still decides the flows the routes take by, in their order, see Explanation.Process: the routes take the traffic by its destination address alone, see RuleRoutes.
-func processRules(rules []rule.Rule) []rule.Rule {
+func processRules(rules []rule.Rule, sets rule.Sets) []rule.Rule {
 	last := -1
 	for i, r := range rules {
 		if r.Action.Captures() {
@@ -71,10 +72,23 @@ func processRules(rules []rule.Rule) []rule.Rule {
 	capturing := false
 	for _, r := range rules[:last+1] {
 		capturing = capturing || r.Action.Captures()
-		if !capturing && passesAll(r) {
+		if !capturing && passesAll(r) && allWide(r, sets) {
 			continue
 		}
 		kept = append(kept, r)
 	}
 	return kept
+}
+
+// allWide reports whether RuleRoutes keeps every destination of r, a rule that lets through all the traffic to them, from the routes: whether each is wide, see wide.
+func allWide(r rule.Rule, sets rule.Sets) bool {
+	if r.AnyDestination() {
+		return true
+	}
+	for _, p := range destinations(r, sets) {
+		if p, ok := netset.UnmapPrefix(p); ok && !wide(p) {
+			return false
+		}
+	}
+	return true
 }
