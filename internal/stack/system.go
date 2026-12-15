@@ -96,8 +96,10 @@ type systemFlow struct {
 }
 
 // newSystemTCP opens a listener on the address of each family of addresses whose subnet holds another address, the fake peer; it fails if none does.
+// A family the system cannot listen on, IPv6 on a host without it, is left to gVisor as one without a peer is, and logged; it fails if every family failed to.
 func newSystemTCP(g *gateway, addresses []netip.Prefix, maxPending int, write func([][]byte) error) (*systemTCP, error) {
 	m := &systemTCP{g: g, write: write, maxPending: maxPending, flows: map[systemKey]*systemFlow{}}
+	var listenErrs []error
 	for _, p := range addresses {
 		self := p.Addr().Unmap()
 		i, netProto := 0, header.IPv4ProtocolNumber
@@ -110,8 +112,8 @@ func newSystemTCP(g *gateway, addresses []netip.Prefix, maxPending int, write fu
 		}
 		ln, err := listenSystemTCP(netip.AddrPortFrom(self, 0))
 		if err != nil {
-			m.stop()
-			return nil, fmt.Errorf("stack: listen for the system's TCP on %v: %w", self, err)
+			listenErrs = append(listenErrs, fmt.Errorf("stack: listen for the system's TCP on %v: %w", self, err))
+			continue
 		}
 		lp, err := netip.ParseAddrPort(ln.Addr().String())
 		if err != nil {
@@ -129,7 +131,14 @@ func newSystemTCP(g *gateway, addresses []netip.Prefix, maxPending int, write fu
 		m.accepting.Go(func() { m.acceptLoop(fam) })
 	}
 	if m.fams[0] == nil && m.fams[1] == nil {
+		if len(listenErrs) != 0 {
+			m.stop()
+			return nil, errors.Join(listenErrs...)
+		}
 		return nil, fmt.Errorf("stack: %s TCP needs an address whose subnet holds another address, got %v", StackMixed, addresses)
+	}
+	for _, err := range listenErrs {
+		m.g.logf("%v; gVisor serves the TCP of its family", err)
 	}
 	return m, nil
 }
