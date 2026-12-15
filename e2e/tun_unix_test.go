@@ -21,14 +21,14 @@ import (
 	"github.com/wzshiming/netflow/netset"
 	"github.com/wzshiming/tun"
 	"github.com/wzshiming/tun/bypass"
-	"github.com/wzshiming/tun/internal/hook"
+	"github.com/wzshiming/tun/internal/privileged"
 	"github.com/wzshiming/tun/internal/privileged/launch"
 )
 
 // TestE2EHelper swaps launch.Launch, so it must not run in parallel.
 func TestE2EHelper(t *testing.T) {
 	ttGate(t)
-	if hook.IsElevated() {
+	if privileged.IsElevated() {
 		t.Skip("runs unprivileged")
 	}
 	sudo, err := exec.LookPath("sudo")
@@ -181,7 +181,7 @@ func TestE2EHelper(t *testing.T) {
 
 func TestE2ERoot(t *testing.T) {
 	ttGate(t)
-	if !hook.IsElevated() {
+	if !privileged.IsElevated() {
 		t.Skip("needs root")
 	}
 	phys, err := defaultroute.Interface("ip4")

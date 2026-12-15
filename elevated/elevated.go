@@ -16,8 +16,9 @@ import (
 	"github.com/wzshiming/elevate/helper"
 
 	"github.com/wzshiming/tun"
-	"github.com/wzshiming/tun/internal/engine"
+	"github.com/wzshiming/tun/internal/privileged"
 	"github.com/wzshiming/tun/internal/privileged/launch"
+	"github.com/wzshiming/tun/internal/tunhelper"
 )
 
 // Command is the subcommand Open and Clean run the helper as; the program must dispatch os.Args[1] == Command to Helper(os.Args[2:]).
@@ -36,27 +37,15 @@ var start = launch.New(&helper.Launcher{})
 // On Linux and macOS the helper hands the device back and holds its configuration until the Device is closed; on Windows it relays the packets of the TUN it holds.
 // It returns ErrDenied when the user declines the prompt.
 func Open(ctx context.Context, cfg tun.Config) (*tun.Device, error) {
-	d, err := engine.OpenElevated(ctx, engineConfig(cfg), start)
-	if err != nil {
-		return nil, err
-	}
-	return engine.Public(d).(*tun.Device), nil
+	return tun.Open(privileged.WithStart(ctx, start), cfg)
 }
 
 // Clean is tun.Clean from a process with or without administrator privileges: without them, the helper removes what is left, prompting for them where there is something to remove, on Linux.
 func Clean(ctx context.Context, cfg tun.Config) error {
-	return engine.CleanElevated(ctx, engineConfig(cfg), start)
+	return tun.Clean(privileged.WithStart(ctx, start), cfg)
 }
 
 // Helper runs the helper that Open and Clean launch as Command, with args, its arguments past Command, and returns its exit code.
 func Helper(args []string) int {
-	return engine.Helper(args, launch.Dial)
-}
-
-// engineConfig returns cfg as package engine takes it, as tun's own copy of it does; the tests hold the two to the same JSON.
-func engineConfig(cfg tun.Config) engine.Config {
-	return engine.Config{
-		Name: cfg.Name, Addresses: cfg.Addresses, MTU: cfg.MTU, Routes: cfg.Routes,
-		Linux: engine.LinuxConfig(cfg.Linux), Windows: engine.WindowsConfig(cfg.Windows),
-	}
+	return tunhelper.Helper(args, launch.Dial)
 }

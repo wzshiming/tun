@@ -15,7 +15,7 @@ import (
 	"github.com/wzshiming/netflow/defaultroute"
 	"github.com/wzshiming/netflow/defaultroute/netlink"
 	"github.com/wzshiming/tun/bypass"
-	"github.com/wzshiming/tun/internal/hook"
+	"github.com/wzshiming/tun/internal/privileged"
 )
 
 func TestE2EBypassBindsUDPToIPv4DefaultInterface(t *testing.T) {
@@ -94,7 +94,7 @@ func bypassFixBoundDevice(t *testing.T, conn any) string {
 // TestE2ERootBypassFollowsPolicyRouting checks DefaultInterface in a new network namespace whose main table holds a default on main0 while a rule sends every lookup to a table whose default is on policy0, as wg-quick and Tailscale set up.
 func TestE2ERootBypassFollowsPolicyRouting(t *testing.T) {
 	ttGate(t)
-	if !hook.IsElevated() {
+	if !privileged.IsElevated() {
 		t.Skip("needs root")
 	}
 	families := []struct {

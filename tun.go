@@ -14,27 +14,29 @@ import (
 	"net/netip"
 	"time"
 
-	wgtun "golang.zx2c4.com/wireguard/tun"
-
 	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/flowlog"
 	"github.com/wzshiming/netflow/handler/tcp"
 	"github.com/wzshiming/netflow/handler/udp"
 	"github.com/wzshiming/netflow/netset"
 	"github.com/wzshiming/netflow/rule"
-	"github.com/wzshiming/tun/bypass"
-	"github.com/wzshiming/tun/internal/unrouted"
+	wgtun "golang.zx2c4.com/wireguard/tun"
 
-	"github.com/wzshiming/tun/internal/engine"
+	"github.com/wzshiming/tun/bypass"
+	"github.com/wzshiming/tun/internal/device"
+	"github.com/wzshiming/tun/internal/netconf"
+	"github.com/wzshiming/tun/internal/privileged"
 	"github.com/wzshiming/tun/internal/stack"
+	"github.com/wzshiming/tun/internal/tunhelper"
+	"github.com/wzshiming/tun/internal/unrouted"
 )
 
 // ErrNotElevated is the error of Open and Clean in a process without administrator privileges, which they need and do not prompt for:
 // the Open and Clean of package github.com/wzshiming/tun/elevated do.
-var ErrNotElevated = engine.ErrNotElevated
+var ErrNotElevated = device.ErrNotElevated
 
 // ErrUnsupported reports a platform without TUN support.
-var ErrUnsupported = engine.ErrUnsupported
+var ErrUnsupported = device.ErrUnsupported
 
 // Config describes the TUN to open.
 type Config struct {
@@ -83,16 +85,16 @@ type WindowsConfig struct {
 	GUID string `json:"guid,omitempty"`
 }
 
-// engineConfig returns cfg as package engine takes it; elevated has a copy of it, which its tests hold to the same JSON as this one's.
-func engineConfig(cfg Config) engine.Config {
-	return engine.Config{
+// toNetconf returns cfg as package netconf takes it.
+func toNetconf(cfg Config) netconf.Config {
+	return netconf.Config{
 		Name: cfg.Name, Addresses: cfg.Addresses, MTU: cfg.MTU, Routes: cfg.Routes,
-		Linux: engine.LinuxConfig(cfg.Linux), Windows: engine.WindowsConfig(cfg.Windows),
+		Linux: netconf.LinuxConfig(cfg.Linux), Windows: netconf.WindowsConfig(cfg.Windows),
 	}
 }
 
-// fromEngineConfig is the inverse of engineConfig.
-func fromEngineConfig(cfg engine.Config) Config {
+// fromNetconf is the inverse of toNetconf.
+func fromNetconf(cfg netconf.Config) Config {
 	return Config{
 		Name: cfg.Name, Addresses: cfg.Addresses, MTU: cfg.MTU, Routes: cfg.Routes,
 		Linux: LinuxConfig(cfg.Linux), Windows: WindowsConfig(cfg.Windows),
@@ -141,7 +143,7 @@ func DefaultExclude() netset.Prefixes {
 
 // Validate reports what of cfg Open would refuse, such as a route of a family without an address, without opening anything.
 func Validate(cfg Config) error {
-	return engine.Validate(engineConfig(cfg))
+	return netconf.Validate(toNetconf(cfg))
 }
 
 // Device is an open, configured TUN.
@@ -152,7 +154,7 @@ type Device struct {
 	// Warnings describe the configuration that failed without failing Open.
 	Warnings []string
 
-	engine *engine.Device
+	dev *device.Device
 }
 
 // Unwrap returns the device Device wraps, which Serve looks through for the queues of a Linux TUN past its first, which it reads too.
@@ -161,20 +163,20 @@ func (d *Device) Unwrap() wgtun.Device { return d.Device }
 // Routes returns the set of the destinations the TUN captures: the routes it holds, those of Config().Routes, less the subnets of its addresses, which the device keeps for itself.
 // The connections a handler opens to them have to stay off the TUN: the Dialer and ListenConfig of package bypass, given the method value d.Routes, keep them off, following Reconfigure.
 func (d *Device) Routes() netset.Prefixes {
-	if d.engine == nil {
+	if d.dev == nil {
 		return netset.Prefixes{}
 	}
-	return d.engine.Routes()
+	return d.dev.Routes()
 }
 
 // Config returns the Config the TUN holds: the one it was opened with, but for its Addresses, MTU and Routes, which are those it holds now.
 // Its Routes are in their simplest form, less any that is exactly the subnet of an address; a family whose configuration only warned holds none of its addresses or routes.
 // Reconfigure takes it changed; the zero Config for a Device that Open did not return.
 func (d *Device) Config() Config {
-	if d.engine == nil {
+	if d.dev == nil {
 		return Config{}
 	}
-	return fromEngineConfig(d.engine.Config())
+	return fromNetconf(d.dev.Config())
 }
 
 // Reconfigure changes the Addresses, MTU and Routes of the open TUN to those of cfg, whose other fields have to be those of Config: the TUN keeps its name and platform settings.
@@ -184,30 +186,33 @@ func (d *Device) Config() Config {
 // A device of package elevated has its helper make the change; when the helper does not answer within ctx, Config keeps reporting what the TUN held before,
 // and the Linux and macOS helper takes no change any more.
 func (d *Device) Reconfigure(ctx context.Context, cfg Config) (warnings []string, err error) {
-	if d.engine == nil {
+	if d.dev == nil {
 		return nil, errors.New("tun: the device was not opened by Open")
 	}
-	return d.engine.Reconfigure(ctx, engineConfig(cfg))
+	return d.dev.Reconfigure(ctx, toNetconf(cfg))
 }
 
-func init() {
-	engine.Public = func(d *engine.Device) any { return fromEngine(d) }
-}
-
-// fromEngine returns d as package tun exposes it.
-func fromEngine(d *engine.Device) *Device {
-	return &Device{Device: d.Device, Interface: d.Interface, Warnings: d.Warnings, engine: d}
+// fromDevice returns d as package tun exposes it.
+func fromDevice(d *device.Device) *Device {
+	return &Device{Device: d.Device, Interface: d.Interface, Warnings: d.Warnings, dev: d}
 }
 
 // Open opens the TUN that cfg describes and routes the destinations of its Routes into it.
 // It needs administrator privileges, root or an elevated process on Windows, and returns ErrNotElevated without them.
 // Closing the Device, or Serve, removes the TUN and its routes.
 func Open(ctx context.Context, cfg Config) (*Device, error) {
-	d, err := engine.Open(ctx, engineConfig(cfg))
+	open := device.Open
+	// The Open of package elevated gives ctx how to launch a helper, which opens the TUN when the process does not have the privileges.
+	if start := privileged.StartOf(ctx); start != nil {
+		open = func(ctx context.Context, cfg netconf.Config) (*device.Device, error) {
+			return tunhelper.Open(ctx, cfg, start)
+		}
+	}
+	d, err := open(ctx, toNetconf(cfg))
 	if err != nil {
 		return nil, err
 	}
-	return fromEngine(d), nil
+	return fromDevice(d), nil
 }
 
 // Clean removes what a TUN of cfg left behind when its process was killed before it could undo it: on Linux the policy rules of cfg that no TUN uses any more, which needs administrator privileges, and returns ErrNotElevated without them;
@@ -217,7 +222,11 @@ func Open(ctx context.Context, cfg Config) (*Device, error) {
 // What a killed run leaves is the policy rules of Linux, which belong to no interface, and they do no harm meanwhile: they send lookups to the TUN's own table, which is empty once its routes are gone, and the lookup goes on to main.
 // Clean is therefore tidying, not recovery; a crashed run leaves the traffic of the machine flowing as it did before Open.
 func Clean(ctx context.Context, cfg Config) error {
-	return engine.Clean(ctx, engineConfig(cfg))
+	// The Clean of package elevated gives ctx how to launch a helper, as its Open does.
+	if start := privileged.StartOf(ctx); start != nil {
+		return tunhelper.Clean(ctx, toNetconf(cfg), start)
+	}
+	return device.Clean(ctx, toNetconf(cfg))
 }
 
 // Stack chooses what terminates the TCP connections of Serve.

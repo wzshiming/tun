@@ -25,6 +25,7 @@ import (
 	"github.com/wzshiming/tun"
 	"github.com/wzshiming/tun/bypass"
 	"github.com/wzshiming/tun/elevated"
+	"github.com/wzshiming/tun/internal/peer"
 )
 
 // addrList is the -addr flag: a list of prefixes, one per value.
@@ -287,28 +288,14 @@ func captureRoutes(addresses, routes, excluded []netip.Prefix) []netip.Prefix {
 	return base.Difference(netset.PrefixesOf(excluded...)).Prefixes()
 }
 
-// readyAddrs returns, for each of the device's addresses, the address that serves the ready page: the next one of its subnet, else the one before.
+// readyAddrs returns, for each of the device's addresses, the address that serves the ready page: its peer, the next one of its subnet, else the one before.
 // The device's own would not do, as an OS like Linux answers its own addresses itself, without routing them into the device.
 // It is never an IPv4 subnet's network or broadcast address, and an address whose subnet has no other gets none.
 func readyAddrs(addresses []netip.Prefix) []netip.Addr {
 	var addrs []netip.Addr
 	for _, address := range addresses {
-		subnet := address.Masked()
-		usable := func(addr netip.Addr) bool {
-			if !addr.IsValid() || !subnet.Contains(addr) {
-				return false
-			}
-			// A /31 has neither a network nor a broadcast address.
-			if addr.Is4() && subnet.Bits() < 31 {
-				// The broadcast address is the last of the subnet.
-				return addr != subnet.Addr() && subnet.Contains(addr.Next())
-			}
-			return true
-		}
-		if next := address.Addr().Next(); usable(next) {
-			addrs = append(addrs, next)
-		} else if prev := address.Addr().Prev(); usable(prev) {
-			addrs = append(addrs, prev)
+		if p := peer.Of(address); p.IsValid() {
+			addrs = append(addrs, p)
 		}
 	}
 	return addrs

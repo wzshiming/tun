@@ -1,4 +1,4 @@
-// Package privileged is what package engine needs of a helper launched with administrator privileges, without depending on how it is launched:
+// Package privileged is what package tunhelper needs of a helper launched with administrator privileges, without depending on how it is launched:
 // package launch launches one with github.com/wzshiming/elevate/helper, which only package tun/elevated, and tests, link in.
 package privileged
 
@@ -29,5 +29,24 @@ type Start func(ctx context.Context, args []string) (Helper, error)
 // it fails with ErrUsage when args do not begin with where to connect.
 type Dial func(args []string) (conn net.Conn, rest []string, err error)
 
+// IsElevated reports whether the process already has administrator privileges; tests replace it.
+var IsElevated func() bool = isElevated
+
 // ErrUsage reports arguments of the helper that do not begin with where to connect.
 var ErrUsage = errors.New("the arguments do not begin with where to connect")
+
+// startKey is the key of the Start a context carries.
+type startKey struct{}
+
+// WithStart returns ctx carrying start: the Open and Clean of package tun given it launch a helper with start for what needs administrator privileges, unless the process has them,
+// as the Open and Clean of package elevated, which give it, do. Without it they return ErrNotElevated instead.
+// No package outside this module can set it.
+func WithStart(ctx context.Context, start Start) context.Context {
+	return context.WithValue(ctx, startKey{}, start)
+}
+
+// StartOf returns the Start ctx carries, nil when it carries none.
+func StartOf(ctx context.Context) Start {
+	start, _ := ctx.Value(startKey{}).(Start)
+	return start
+}
