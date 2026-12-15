@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"strings"
 
 	wgtun "golang.zx2c4.com/wireguard/tun"
 
@@ -52,14 +51,4 @@ func ttLiveDevice(dev wgtun.Device, cfg netconf.Config, warnings []string, o *tt
 	return device.New(dev, "tun", warnings, cfg, netconf.HeldOf(cfg, warnings), nil, func(ctx context.Context, now netconf.Held, to netconf.Config) (*netconf.Held, []string, error) {
 		return netconf.Apply(ctx, ops, cfg, now, to)
 	})
-}
-
-// ttNopDev is a wgtun.Device that only has no events and closes.
-type ttNopDev struct{ wgtun.Device }
-
-func (ttNopDev) Events() <-chan wgtun.Event { return nil }
-func (ttNopDev) Close() error               { return nil }
-
-func ttLiveConfig(addrs, routes string) netconf.Config {
-	return netconf.Config{Addresses: ttPrefixes(strings.Fields(addrs)...), MTU: 1500, Routes: ttPrefixes(strings.Fields(routes)...)}
 }

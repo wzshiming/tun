@@ -41,11 +41,3 @@ func (p *ttProc) Wait() error {
 	<-p.done
 	return p.err
 }
-
-// ttExit is what elevate's Wait returns for a helper exiting with code.
-func ttExit(code int) error {
-	if code == 0 {
-		return nil
-	}
-	return &elevate.ExitError{Code: code}
-}

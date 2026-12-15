@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/wzshiming/elevate"
+	wgtun "golang.zx2c4.com/wireguard/tun"
 
 	"github.com/wzshiming/tun/internal/netconf"
 	"github.com/wzshiming/tun/internal/privileged"
@@ -125,4 +126,14 @@ func TestHelperReconfigureEndsWithItsContext(t *testing.T) {
 	if _, _, err := hc.reconfigure(t.Context(), netconf.Held{}, netconf.Config{MTU: 1500}); err == nil || !strings.Contains(err.Error(), "lost") {
 		t.Errorf("reconfigure after a failed one = %v, want the helper lost", err)
 	}
+}
+
+// ttNopDev is a wgtun.Device that only has no events and closes.
+type ttNopDev struct{ wgtun.Device }
+
+func (ttNopDev) Events() <-chan wgtun.Event { return nil }
+func (ttNopDev) Close() error               { return nil }
+
+func ttLiveConfig(addrs, routes string) netconf.Config {
+	return netconf.Config{Addresses: ttPrefixes(strings.Fields(addrs)...), MTU: 1500, Routes: ttPrefixes(strings.Fields(routes)...)}
 }
