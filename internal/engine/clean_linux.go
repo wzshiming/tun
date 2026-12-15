@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/wzshiming/tun/internal/frame"
-	"github.com/wzshiming/tun/internal/hook"
 	"github.com/wzshiming/tun/internal/privileged"
 )
 
@@ -16,7 +15,7 @@ func Clean(ctx context.Context, cfg Config) error {
 	if err := Validate(cfg); err != nil {
 		return err
 	}
-	if !hook.IsElevated() {
+	if !privileged.IsElevated() {
 		return ErrNotElevated
 	}
 	return unconfigure(cfg, 0)
@@ -29,7 +28,7 @@ func CleanElevated(ctx context.Context, cfg Config, start privileged.Start) erro
 	if err := Validate(cfg); err != nil {
 		return err
 	}
-	if hook.IsElevated() {
+	if privileged.IsElevated() {
 		return unconfigure(cfg, 0)
 	}
 	h, err := start(ctx, []string{helperClean})

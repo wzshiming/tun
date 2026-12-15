@@ -5,7 +5,6 @@ package engine
 import (
 	"context"
 
-	"github.com/wzshiming/tun/internal/hook"
 	"github.com/wzshiming/tun/internal/privileged"
 )
 
@@ -14,7 +13,7 @@ func Open(ctx context.Context, cfg Config) (*Device, error) {
 	if err := Validate(cfg); err != nil {
 		return nil, err
 	}
-	if !hook.IsElevated() {
+	if !privileged.IsElevated() {
 		return nil, ErrNotElevated
 	}
 	return openLocal(ctx, cfg)
@@ -25,7 +24,7 @@ func OpenElevated(ctx context.Context, cfg Config, start privileged.Start) (*Dev
 	if err := Validate(cfg); err != nil {
 		return nil, err
 	}
-	if hook.IsElevated() {
+	if privileged.IsElevated() {
 		return openLocal(ctx, cfg)
 	}
 	return openByHelper(ctx, cfg, start)

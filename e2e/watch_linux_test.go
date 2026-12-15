@@ -15,7 +15,7 @@ import (
 	"github.com/wzshiming/netflow/defaultroute/netlink"
 	"github.com/wzshiming/netflow/netset"
 	"github.com/wzshiming/tun/bypass"
-	"github.com/wzshiming/tun/internal/hook"
+	"github.com/wzshiming/tun/internal/privileged"
 )
 
 // watchChildEnv marks the copy of the test binary that TestE2ERootBypassWatchFollowsDefaultRouteChange runs in a new network namespace.
@@ -30,7 +30,7 @@ func TestE2ERootBypassWatchFollowsDefaultRouteChange(t *testing.T) {
 		return
 	}
 	ttGate(t)
-	if !hook.IsElevated() {
+	if !privileged.IsElevated() {
 		t.Skip("needs root")
 	}
 	cmd := exec.Command(os.Args[0], "-test.run=^TestE2ERootBypassWatchFollowsDefaultRouteChange$", "-test.v", "-test.count=1")

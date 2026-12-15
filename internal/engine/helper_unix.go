@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/wzshiming/tun/internal/frame"
-	"github.com/wzshiming/tun/internal/hook"
 	"github.com/wzshiming/tun/internal/privileged"
 )
 
@@ -25,7 +24,7 @@ const HelperUsage = "usage: tun-helper <where to connect> [" + helperClean + "]"
 // Helper runs the helper that OpenElevated and CleanElevated launch as root, with args, its arguments past HelperCommand, which it connects back with dial, and returns its exit code.
 // Unless it runs as root it fails before connecting.
 func Helper(args []string, dial privileged.Dial) int {
-	if !hook.IsElevated() {
+	if !privileged.IsElevated() {
 		fmt.Fprintln(os.Stderr, "tun-helper: must run as root")
 		return 2
 	}

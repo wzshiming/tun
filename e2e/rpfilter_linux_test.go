@@ -19,7 +19,7 @@ import (
 	"github.com/wzshiming/netflow/handler/tcp"
 	"github.com/wzshiming/tun"
 	"github.com/wzshiming/tun/bypass"
-	"github.com/wzshiming/tun/internal/hook"
+	"github.com/wzshiming/tun/internal/privileged"
 	"github.com/wzshiming/tun/internal/stack"
 )
 
@@ -37,7 +37,7 @@ func TestE2ERootStrictRPFilter(t *testing.T) {
 		return
 	}
 	ttGate(t)
-	if !hook.IsElevated() {
+	if !privileged.IsElevated() {
 		t.Skip("needs root")
 	}
 	cmd := exec.Command(os.Args[0], "-test.run=^TestE2ERootStrictRPFilter$", "-test.v", "-test.count=1")

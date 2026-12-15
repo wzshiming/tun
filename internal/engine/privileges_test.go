@@ -8,13 +8,13 @@ import (
 	"testing"
 
 	"github.com/wzshiming/elevate"
-	"github.com/wzshiming/tun/internal/hook"
+	"github.com/wzshiming/tun/internal/privileged"
 )
 
 func TestOpenAndCleanWithoutPrivilegesReturnErrNotElevatedWithoutPrompting(t *testing.T) {
-	prevLaunch, prevIsElevated := ttLaunch, hook.IsElevated
-	t.Cleanup(func() { ttLaunch, hook.IsElevated = prevLaunch, prevIsElevated })
-	hook.IsElevated = func() bool { return false }
+	prevLaunch, prevIsElevated := ttLaunch, privileged.IsElevated
+	t.Cleanup(func() { ttLaunch, privileged.IsElevated = prevLaunch, prevIsElevated })
+	privileged.IsElevated = func() bool { return false }
 	ttLaunch = func(context.Context, string, []string) (elevate.Proc, error) {
 		t.Error("prompted for administrator privileges")
 		return nil, errors.New("no prompt")

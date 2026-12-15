@@ -19,7 +19,7 @@ import (
 	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
 
 	"github.com/wzshiming/tun/bypass"
-	"github.com/wzshiming/tun/internal/hook"
+	"github.com/wzshiming/tun/internal/privileged"
 	"github.com/wzshiming/tun/internal/privileged/launch"
 )
 
@@ -30,7 +30,7 @@ var ttWinBypass = ttPrefixes("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "1
 func ttWinGate(t *testing.T) {
 	t.Helper()
 	ttGate(t)
-	if !hook.IsElevated() {
+	if !privileged.IsElevated() {
 		t.Skip("needs an elevated process")
 	}
 }
@@ -127,10 +127,10 @@ func (p *ttWinHelperProc) Wait() error {
 // ttWinHelperRecord makes Open take the helper path, launched through fake, so the test sees the helper exit.
 func ttWinHelperRecord(t *testing.T, fake func(context.Context, string, []string) (elevate.Proc, error)) <-chan struct{} {
 	t.Helper()
-	prevLaunch, prevElevated := launch.Launch, hook.IsElevated
-	t.Cleanup(func() { launch.Launch, hook.IsElevated = prevLaunch, prevElevated })
+	prevLaunch, prevElevated := launch.Launch, privileged.IsElevated
+	t.Cleanup(func() { launch.Launch, privileged.IsElevated = prevLaunch, prevElevated })
 	exited := make(chan struct{})
-	hook.IsElevated = func() bool { return false }
+	privileged.IsElevated = func() bool { return false }
 	launch.Launch = func(ctx context.Context, exe string, args []string) (elevate.Proc, error) {
 		proc, err := fake(ctx, exe, args)
 		if err != nil {
@@ -141,7 +141,7 @@ func ttWinHelperRecord(t *testing.T, fake func(context.Context, string, []string
 	return exited
 }
 
-// TestE2EWindowsHelper swaps launch.Launch and hook.IsElevated, so it must not run in parallel.
+// TestE2EWindowsHelper swaps launch.Launch and privileged.IsElevated, so it must not run in parallel.
 func TestE2EWindowsHelper(t *testing.T) {
 	ttWinGate(t)
 	exited := ttWinHelperRecord(t, func(_ context.Context, exe string, args []string) (elevate.Proc, error) {
@@ -155,7 +155,7 @@ func TestE2EWindowsHelper(t *testing.T) {
 	ttWinHelperRun(t, exited)
 }
 
-// TestE2EWindowsHelperRunas swaps launch.Launch and hook.IsElevated, so it must not run in parallel.
+// TestE2EWindowsHelperRunas swaps launch.Launch and privileged.IsElevated, so it must not run in parallel.
 func TestE2EWindowsHelperRunas(t *testing.T) {
 	ttWinGate(t)
 	if os.Getenv("TUN_E2E_RUNAS") != "1" {

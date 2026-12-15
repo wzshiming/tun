@@ -1,4 +1,4 @@
-package hook
+package privileged
 
 import "golang.org/x/sys/windows"
 

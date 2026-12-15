@@ -15,14 +15,14 @@ import (
 	"github.com/wzshiming/netflow/handler/icmp"
 	"github.com/wzshiming/netflow/handler/tcp"
 	"github.com/wzshiming/netflow/handler/udp"
-	"github.com/wzshiming/tun/internal/hook"
+	"github.com/wzshiming/tun/internal/privileged"
 	"github.com/wzshiming/tun/internal/stack"
 )
 
 // TestE2ERootMixed serves the TCP of a TUN with the system's TCP and its UDP and ICMP with gVisor.
 func TestE2ERootMixed(t *testing.T) {
 	ttGate(t)
-	if !hook.IsElevated() {
+	if !privileged.IsElevated() {
 		t.Skip("needs root or an elevated process")
 	}
 	// Routing these alone keeps the runner's own traffic off the TUN.

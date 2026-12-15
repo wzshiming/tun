@@ -1,6 +1,6 @@
 //go:build unix
 
-package hook
+package privileged
 
 import "os"
 

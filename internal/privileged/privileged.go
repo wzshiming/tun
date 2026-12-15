@@ -29,5 +29,8 @@ type Start func(ctx context.Context, args []string) (Helper, error)
 // it fails with ErrUsage when args do not begin with where to connect.
 type Dial func(args []string) (conn net.Conn, rest []string, err error)
 
+// IsElevated reports whether the process already has administrator privileges; tests replace it.
+var IsElevated func() bool = isElevated
+
 // ErrUsage reports arguments of the helper that do not begin with where to connect.
 var ErrUsage = errors.New("the arguments do not begin with where to connect")

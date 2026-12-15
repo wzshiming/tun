@@ -14,7 +14,7 @@ import (
 
 	"github.com/wzshiming/netflow/defaultroute/netlink"
 	"github.com/wzshiming/tun/internal/frame"
-	"github.com/wzshiming/tun/internal/hook"
+	"github.com/wzshiming/tun/internal/privileged"
 )
 
 // TestCleanRemovesTheRulesAKilledTUNLeft configures veth tt0, standing in for the TUN, in a new network namespace,
@@ -94,9 +94,9 @@ func ttCleanHelper(t *testing.T, unconfigure func(Config, int) error) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root: Clean takes no reply of a helper that is not")
 	}
-	prevLaunch, prevIsElevated := ttLaunch, hook.IsElevated
-	t.Cleanup(func() { ttLaunch, hook.IsElevated = prevLaunch, prevIsElevated })
-	hook.IsElevated = func() bool { return false }
+	prevLaunch, prevIsElevated := ttLaunch, privileged.IsElevated
+	t.Cleanup(func() { ttLaunch, privileged.IsElevated = prevLaunch, prevIsElevated })
+	privileged.IsElevated = func() bool { return false }
 	ttLaunch = func(_ context.Context, _ string, args []string) (elevate.Proc, error) {
 		proc := &ttRelayProc{done: make(chan struct{})}
 		go func() {

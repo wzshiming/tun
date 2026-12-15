@@ -16,7 +16,7 @@ import (
 	"github.com/wzshiming/netflow/netset"
 
 	"github.com/wzshiming/netflow/defaultroute/netlink"
-	"github.com/wzshiming/tun/internal/hook"
+	"github.com/wzshiming/tun/internal/privileged"
 )
 
 // helperChildEnv marks the copy of the test binary that TestOpenHelperStaysUntilClose runs in a new network namespace.
@@ -50,9 +50,9 @@ func helperChild(t *testing.T) {
 	// Open runs unprivileged until it launches the helper, which runs as root.
 	var launched atomic.Bool
 	exited := make(chan int, 1)
-	prevLaunch, prevIsElevated := ttLaunch, hook.IsElevated
-	t.Cleanup(func() { ttLaunch, hook.IsElevated = prevLaunch, prevIsElevated })
-	hook.IsElevated = launched.Load
+	prevLaunch, prevIsElevated := ttLaunch, privileged.IsElevated
+	t.Cleanup(func() { ttLaunch, privileged.IsElevated = prevLaunch, prevIsElevated })
+	privileged.IsElevated = launched.Load
 	ttLaunch = func(_ context.Context, _ string, args []string) (elevate.Proc, error) {
 		launched.Store(true)
 		proc := &ttRelayProc{done: make(chan struct{})}

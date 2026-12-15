@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/wzshiming/netflow"
-	"github.com/wzshiming/tun/internal/hook"
+	"github.com/wzshiming/tun/internal/privileged"
 	"github.com/wzshiming/tun/internal/stack"
 )
 
@@ -37,7 +37,7 @@ func ttQueues(t *testing.T, iface string) (attached, detached int) {
 // TestE2ERootQueues opens a TUN of a queue a processor, whose queues past the first stay detached, getting no packets, until Serve reads them.
 func TestE2ERootQueues(t *testing.T) {
 	ttGate(t)
-	if !hook.IsElevated() {
+	if !privileged.IsElevated() {
 		t.Skip("needs root")
 	}
 	if runtime.NumCPU() < 2 {

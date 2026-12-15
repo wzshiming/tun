@@ -14,16 +14,16 @@ import (
 	"github.com/wzshiming/elevate"
 	"github.com/wzshiming/elevate/connect"
 
-	"github.com/wzshiming/tun/internal/hook"
+	"github.com/wzshiming/tun/internal/privileged"
 )
 
 // ttWinHelperSwap makes the process look unelevated and routes ttLaunch to fake; it returns the recorded launches.
 func ttWinHelperSwap(t *testing.T, fake func(ctx context.Context, exe string, args []string) (elevate.Proc, error)) *[][]string {
 	t.Helper()
-	prevLaunch, prevIsElevated := ttLaunch, hook.IsElevated
-	t.Cleanup(func() { ttLaunch, hook.IsElevated = prevLaunch, prevIsElevated })
+	prevLaunch, prevIsElevated := ttLaunch, privileged.IsElevated
+	t.Cleanup(func() { ttLaunch, privileged.IsElevated = prevLaunch, prevIsElevated })
 	var calls [][]string
-	hook.IsElevated = func() bool { return false }
+	privileged.IsElevated = func() bool { return false }
 	ttLaunch = func(ctx context.Context, exe string, args []string) (elevate.Proc, error) {
 		calls = append(calls, append([]string{exe}, args...))
 		return fake(ctx, exe, args)
@@ -45,9 +45,9 @@ func TestHelperRejectsWrongArgs(t *testing.T) {
 }
 
 func TestHelperRefusesToRunUnelevated(t *testing.T) {
-	prev := hook.IsElevated
-	t.Cleanup(func() { hook.IsElevated = prev })
-	hook.IsElevated = func() bool { return false }
+	prev := privileged.IsElevated
+	t.Cleanup(func() { privileged.IsElevated = prev })
+	privileged.IsElevated = func() bool { return false }
 	ln, err := connect.Listen()
 	if err != nil {
 		t.Fatal(err)

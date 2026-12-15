@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/wzshiming/tun/internal/hook"
 	"github.com/wzshiming/tun/internal/privileged"
 )
 
@@ -17,7 +16,7 @@ const HelperUsage = "usage: tun-helper <where to connect>"
 // Helper runs the helper that OpenElevated launches elevated, with args, its arguments past HelperCommand, which it connects back with dial, and returns its exit code.
 // Unless it runs elevated it fails before connecting.
 func Helper(args []string, dial privileged.Dial) int {
-	if !hook.IsElevated() {
+	if !privileged.IsElevated() {
 		fmt.Fprintln(os.Stderr, "tun-helper: must run elevated")
 		return 2
 	}

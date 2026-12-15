@@ -15,16 +15,16 @@ import (
 
 	"github.com/wzshiming/elevate"
 
-	"github.com/wzshiming/tun/internal/hook"
+	"github.com/wzshiming/tun/internal/privileged"
 )
 
 // ttUnixLaunchSwap makes the process look unprivileged and routes ttLaunch to a helper that exits at once with waitErr; it returns the recorded launches.
 func ttUnixLaunchSwap(t *testing.T, waitErr error) *[][]string {
 	t.Helper()
-	prevLaunch, prevIsElevated := ttLaunch, hook.IsElevated
-	t.Cleanup(func() { ttLaunch, hook.IsElevated = prevLaunch, prevIsElevated })
+	prevLaunch, prevIsElevated := ttLaunch, privileged.IsElevated
+	t.Cleanup(func() { ttLaunch, privileged.IsElevated = prevLaunch, prevIsElevated })
 	var calls [][]string
-	hook.IsElevated = func() bool { return false }
+	privileged.IsElevated = func() bool { return false }
 	ttLaunch = func(_ context.Context, exe string, args []string) (elevate.Proc, error) {
 		calls = append(calls, append([]string{exe}, args...))
 		proc := &ttRelayProc{done: make(chan struct{}), err: waitErr}
