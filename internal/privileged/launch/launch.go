@@ -1,4 +1,4 @@
-// Package launch launches the helper of package engine with github.com/wzshiming/elevate/helper.
+// Package launch launches the helper of package tunhelper with github.com/wzshiming/elevate/helper.
 package launch
 
 import (

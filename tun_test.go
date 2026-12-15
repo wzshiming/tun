@@ -32,15 +32,15 @@ func TestDefaultConfigIsValid(t *testing.T) {
 		t.Errorf("DefaultConfig().Routes = %v, want DefaultRoutes of its addresses, %v", cfg.Routes, want)
 	}
 	private := netip.MustParseAddr("10.1.2.3")
-	if !netconf.CaptureRoutes(engineConfig(cfg)).Contains(private) {
+	if !netconf.CaptureRoutes(toNetconf(cfg)).Contains(private) {
 		t.Errorf("CaptureRoutes(DefaultConfig()) leaves %v, a private address the default route would take, uncaptured", private)
 	}
 	loopback := netip.MustParseAddr("127.0.0.1")
-	if netconf.CaptureRoutes(engineConfig(cfg)).Contains(loopback) {
+	if netconf.CaptureRoutes(toNetconf(cfg)).Contains(loopback) {
 		t.Errorf("CaptureRoutes(DefaultConfig()) captures %v", loopback)
 	}
 	nat64 := netip.MustParseAddr("64:ff9b::c000:201")
-	if !netconf.CaptureRoutes(engineConfig(cfg)).Contains(nat64) {
+	if !netconf.CaptureRoutes(toNetconf(cfg)).Contains(nat64) {
 		t.Errorf("CaptureRoutes(DefaultConfig()) leaves %v, an IPv4 host behind NAT64, uncaptured", nat64)
 	}
 }
@@ -85,7 +85,7 @@ func TestValidateRejectsARouteOfAFamilyWithoutAnAddress(t *testing.T) {
 	}
 }
 
-// engineConfig carries every field of Config: a Config with each set marshals to the JSON of what it returns.
+// toNetconf carries every field of Config: a Config with each set marshals to the JSON of what it returns.
 func TestEngineConfigCarriesEveryField(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Linux = LinuxConfig{Table: 100, RulePriority: 1000, StrictRoutes: true}
@@ -94,12 +94,12 @@ func TestEngineConfigCarriesEveryField(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := json.Marshal(engineConfig(cfg))
+	got, err := json.Marshal(toNetconf(cfg))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(got) != string(want) {
-		t.Errorf("engineConfig marshals to\n%s\nwant the Config's\n%s", got, want)
+		t.Errorf("toNetconf marshals to\n%s\nwant the Config's\n%s", got, want)
 	}
 	for _, field := range []string{`"table"`, `"rulePriority"`, `"strictRoutes"`, `"ringCapacity"`, `"guid"`, `"routes"`} {
 		if !strings.Contains(string(want), field) {
@@ -138,9 +138,9 @@ func TestFromEngineConfigInvertsEngineConfig(t *testing.T) {
 	cfg.Linux = LinuxConfig{Table: 100, RulePriority: 1000, StrictRoutes: true}
 	cfg.Windows = WindowsConfig{RingCapacity: 0x20000, GUID: "6ba7b810-9dad-11d1-80b4-00c04fd430c8"}
 	want, _ := json.Marshal(cfg)
-	got, _ := json.Marshal(fromEngineConfig(engineConfig(cfg)))
+	got, _ := json.Marshal(fromNetconf(toNetconf(cfg)))
 	if string(got) != string(want) {
-		t.Errorf("fromEngineConfig(engineConfig(cfg)) marshals to\n%s\nwant\n%s", got, want)
+		t.Errorf("fromNetconf(toNetconf(cfg)) marshals to\n%s\nwant\n%s", got, want)
 	}
 }
 

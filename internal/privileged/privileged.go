@@ -1,4 +1,4 @@
-// Package privileged is what package engine needs of a helper launched with administrator privileges, without depending on how it is launched:
+// Package privileged is what package tunhelper needs of a helper launched with administrator privileges, without depending on how it is launched:
 // package launch launches one with github.com/wzshiming/elevate/helper, which only package tun/elevated, and tests, link in.
 package privileged
 
