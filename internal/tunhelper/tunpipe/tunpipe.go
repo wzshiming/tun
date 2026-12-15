@@ -1,8 +1,8 @@
-// Package relay carries the packets of a TUN device over a connection: Pump relays them between a wgtun.Device and the conn, and a Device at the other end of the conn is the wgtun.Device they come out of.
+// Package tunpipe carries the packets of a TUN device over a connection: Pump relays them between a wgtun.Device and the conn, and a Device at the other end of the conn is the wgtun.Device they come out of.
 //
 // Each packet is a frame: its length, as a big-endian uint32, then its bytes. A frame whose length has controlFlag set is a control message instead,
 // a request of Device.Control or the answer of Pump's control to it, whose bytes start with the big-endian uint32 sequence number that ties the two together.
-package relay
+package tunpipe
 
 import (
 	"bufio"

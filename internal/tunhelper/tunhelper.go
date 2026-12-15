@@ -1,6 +1,6 @@
 // Package tunhelper is the helper that opens a TUN with administrator privileges for a process without them, and both ends of the connection to it:
 // Open and Clean launch it, prompting for the privileges, unless the process has them, and Helper runs it, the program's own executable run as launch.Command.
-// On Linux and macOS the helper hands back the descriptor of the TUN it opened, over a unix socket, and on Windows it relays its packets with package relay;
+// On Linux and macOS the helper hands back the descriptor of the TUN it opened, over a unix socket, and on Windows it relays its packets with package tunpipe;
 // either way it holds the configuration of the TUN, which Reconfigure has it change, until the process closes the device.
 package tunhelper
 

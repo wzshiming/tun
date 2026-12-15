@@ -99,7 +99,7 @@ func ttCleanHelper(t *testing.T, unconfigure func(netconf.Config, int) error) {
 	t.Cleanup(func() { ttLaunch, privileged.IsElevated = prevLaunch, prevIsElevated })
 	privileged.IsElevated = func() bool { return false }
 	ttLaunch = func(_ context.Context, _ string, args []string) (elevate.Proc, error) {
-		proc := &ttRelayProc{done: make(chan struct{})}
+		proc := &ttProc{done: make(chan struct{})}
 		go func() {
 			defer close(proc.done)
 			conn, err := net.Dial("unix", args[1])
@@ -108,7 +108,7 @@ func ttCleanHelper(t *testing.T, unconfigure func(netconf.Config, int) error) {
 				return
 			}
 			defer conn.Close()
-			proc.err = ttRelayExit(cleanRequested(conn, unconfigure))
+			proc.err = ttExit(cleanRequested(conn, unconfigure))
 		}()
 		return proc, nil
 	}

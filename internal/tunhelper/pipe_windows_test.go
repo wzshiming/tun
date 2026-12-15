@@ -94,25 +94,6 @@ func ttRelayRead(t *testing.T, dev wgtun.Device) ([]byte, error) {
 	}
 }
 
-// ttRelayProc is a fake elevate.Proc whose Wait returns err once done is closed.
-type ttRelayProc struct {
-	done chan struct{}
-	err  error
-}
-
-func (p *ttRelayProc) Wait() error {
-	<-p.done
-	return p.err
-}
-
-// ttRelayExit is what elevate's Wait returns for a helper exiting with code.
-func ttRelayExit(code int) error {
-	if code == 0 {
-		return nil
-	}
-	return &elevate.ExitError{Code: code}
-}
-
 // ttRelaySwapLaunch routes ttLaunch to launch until t ends, so its callers must not run in parallel.
 func ttRelaySwapLaunch(t *testing.T, launch func(context.Context, string, []string) (elevate.Proc, error)) {
 	t.Helper()
@@ -125,19 +106,19 @@ func ttRelaySwapLaunch(t *testing.T, launch func(context.Context, string, []stri
 func ttRelayLaunch(open func(context.Context, netconf.Config) (*device.Device, error), gotArgs *[]string) func(context.Context, string, []string) (elevate.Proc, error) {
 	return func(_ context.Context, exe string, args []string) (elevate.Proc, error) {
 		*gotArgs = append([]string{exe}, args...)
-		proc := &ttRelayProc{done: make(chan struct{})}
+		proc := &ttProc{done: make(chan struct{})}
 		go func() {
 			defer close(proc.done)
 			if len(args) < 1 || args[0] != HelperCommand {
-				proc.err = ttRelayExit(2)
+				proc.err = ttExit(2)
 				return
 			}
 			conn, rest, err := connect.Dial(context.Background(), args[1:])
 			if err != nil || len(rest) != 0 {
-				proc.err = ttRelayExit(1)
+				proc.err = ttExit(1)
 				return
 			}
-			proc.err = ttRelayExit(serveHelper(conn, open))
+			proc.err = ttExit(serveHelper(conn, open))
 		}()
 		return proc, nil
 	}
@@ -350,7 +331,7 @@ func TestOpenViaRelayPassesLaunchError(t *testing.T) {
 // ttRelayExitedLaunch returns a launch whose helper has already exited with Wait returning err.
 func ttRelayExitedLaunch(err error) func(context.Context, string, []string) (elevate.Proc, error) {
 	return func(context.Context, string, []string) (elevate.Proc, error) {
-		proc := &ttRelayProc{done: make(chan struct{}), err: err}
+		proc := &ttProc{done: make(chan struct{}), err: err}
 		close(proc.done)
 		return proc, nil
 	}
@@ -435,7 +416,7 @@ func TestOpenViaRelayTimesOutWithoutConnection(t *testing.T) {
 	prev := relayConnectTimeout
 	relayConnectTimeout = 50 * time.Millisecond
 	t.Cleanup(func() { relayConnectTimeout = prev })
-	proc := &ttRelayProc{done: make(chan struct{})}
+	proc := &ttProc{done: make(chan struct{})}
 	t.Cleanup(func() { close(proc.done) })
 	ttRelaySwapLaunch(t, func(context.Context, string, []string) (elevate.Proc, error) { return proc, nil })
 	_, err := openViaRelay(t.Context(), ttDefaultConfig(), ttStartExe("x"))

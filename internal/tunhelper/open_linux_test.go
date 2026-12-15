@@ -56,10 +56,10 @@ func helperChild(t *testing.T) {
 	privileged.IsElevated = launched.Load
 	ttLaunch = func(_ context.Context, _ string, args []string) (elevate.Proc, error) {
 		launched.Store(true)
-		proc := &ttRelayProc{done: make(chan struct{})}
+		proc := &ttProc{done: make(chan struct{})}
 		go func() {
 			code := ttHelper(args[1:])
-			proc.err = ttRelayExit(code)
+			proc.err = ttExit(code)
 			exited <- code
 			close(proc.done)
 		}()

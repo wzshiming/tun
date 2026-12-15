@@ -28,7 +28,7 @@ func ttUnixLaunchSwap(t *testing.T, waitErr error) *[][]string {
 	privileged.IsElevated = func() bool { return false }
 	ttLaunch = func(_ context.Context, exe string, args []string) (elevate.Proc, error) {
 		calls = append(calls, append([]string{exe}, args...))
-		proc := &ttRelayProc{done: make(chan struct{}), err: waitErr}
+		proc := &ttProc{done: make(chan struct{}), err: waitErr}
 		close(proc.done)
 		return proc, nil
 	}
