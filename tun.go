@@ -25,7 +25,9 @@ import (
 	"github.com/wzshiming/tun/bypass"
 	"github.com/wzshiming/tun/internal/device"
 	"github.com/wzshiming/tun/internal/netconf"
+	"github.com/wzshiming/tun/internal/privileged"
 	"github.com/wzshiming/tun/internal/stack"
+	"github.com/wzshiming/tun/internal/tunhelper"
 	"github.com/wzshiming/tun/internal/unrouted"
 )
 
@@ -83,7 +85,7 @@ type WindowsConfig struct {
 	GUID string `json:"guid,omitempty"`
 }
 
-// toNetconf returns cfg as package netconf takes it; elevated has a copy of it, which its tests hold to the same JSON as this one's.
+// toNetconf returns cfg as package netconf takes it.
 func toNetconf(cfg Config) netconf.Config {
 	return netconf.Config{
 		Name: cfg.Name, Addresses: cfg.Addresses, MTU: cfg.MTU, Routes: cfg.Routes,
@@ -189,12 +191,8 @@ func (d *Device) Reconfigure(ctx context.Context, cfg Config) (warnings []string
 	return d.dev.Reconfigure(ctx, toNetconf(cfg))
 }
 
-func init() {
-	device.Public = func(d *device.Device) any { return fromEngine(d) }
-}
-
-// fromEngine returns d as package tun exposes it.
-func fromEngine(d *device.Device) *Device {
+// fromDevice returns d as package tun exposes it.
+func fromDevice(d *device.Device) *Device {
 	return &Device{Device: d.Device, Interface: d.Interface, Warnings: d.Warnings, dev: d}
 }
 
@@ -202,11 +200,18 @@ func fromEngine(d *device.Device) *Device {
 // It needs administrator privileges, root or an elevated process on Windows, and returns ErrNotElevated without them.
 // Closing the Device, or Serve, removes the TUN and its routes.
 func Open(ctx context.Context, cfg Config) (*Device, error) {
-	d, err := device.Open(ctx, toNetconf(cfg))
+	open := device.Open
+	// The Open of package elevated gives ctx how to launch a helper, which opens the TUN when the process does not have the privileges.
+	if start := privileged.StartOf(ctx); start != nil {
+		open = func(ctx context.Context, cfg netconf.Config) (*device.Device, error) {
+			return tunhelper.Open(ctx, cfg, start)
+		}
+	}
+	d, err := open(ctx, toNetconf(cfg))
 	if err != nil {
 		return nil, err
 	}
-	return fromEngine(d), nil
+	return fromDevice(d), nil
 }
 
 // Clean removes what a TUN of cfg left behind when its process was killed before it could undo it: on Linux the policy rules of cfg that no TUN uses any more, which needs administrator privileges, and returns ErrNotElevated without them;
@@ -216,6 +221,10 @@ func Open(ctx context.Context, cfg Config) (*Device, error) {
 // What a killed run leaves is the policy rules of Linux, which belong to no interface, and they do no harm meanwhile: they send lookups to the TUN's own table, which is empty once its routes are gone, and the lookup goes on to main.
 // Clean is therefore tidying, not recovery; a crashed run leaves the traffic of the machine flowing as it did before Open.
 func Clean(ctx context.Context, cfg Config) error {
+	// The Clean of package elevated gives ctx how to launch a helper, as its Open does.
+	if start := privileged.StartOf(ctx); start != nil {
+		return tunhelper.Clean(ctx, toNetconf(cfg), start)
+	}
 	return device.Clean(ctx, toNetconf(cfg))
 }
 

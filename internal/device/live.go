@@ -12,9 +12,6 @@ import (
 	"github.com/wzshiming/tun/internal/netconf"
 )
 
-// Public returns d as package tun exposes it, a *tun.Device; package tun sets it, for package elevated, which converts the Device of tunhelper.Open with it.
-var Public func(d *Device) any
-
 // Apply changes the configuration of a TUN from what it holds, now, to to, returning what it holds then, as far as it got on failure;
 // nil for a failure that leaves it unknown, as one in reaching a helper, which keeps what was known before.
 type Apply func(ctx context.Context, now netconf.Held, to netconf.Config) (*netconf.Held, []string, error)
