@@ -241,7 +241,8 @@ const (
 	// Serve listens on the device's address of each family whose subnet holds another address, the peer: the one after the device's, or else the one before.
 	// Each connection a client opens is rewritten into one from the peer, at a port of its own, to that listener, and the system's segments back; the device routes the peer, so they come back through it.
 	// The SYN waits until the handler answers the flow: accepting it passes the SYN on to the system, refusing it answers the client as StackGVisor does.
-	// A family whose subnet holds no other address, a /32 or a /128, is left to gVisor, as is IPv6 TCP behind an extension header; an IPv4 fragment of TCP is dropped.
+	// A family whose subnet holds no other address, a /32 or a /128, or whose address the system's TCP cannot listen on, as IPv6 on a host without it, is left to gVisor, as is IPv6 TCP behind an extension header;
+	// an IPv4 fragment of TCP is dropped. Serve fails when no family is left to the system.
 	// The port of a connection stays taken for two minutes once its flow is over, so a family serves at most 64512 connections opened within two minutes.
 	// Serve keeps the addresses it started with: Reconfigure changing them leaves the TCP of the new ones unserved.
 	// On Windows, Open adds a firewall rule that lets TCP in from the peer of each address to the address, which closing the Device removes, and Reconfigure follows.

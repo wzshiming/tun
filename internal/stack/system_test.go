@@ -218,6 +218,41 @@ func TestMixedNeedsAnAddressWithAPeer(t *testing.T) {
 	}
 }
 
+func TestMixedLeavesAFamilyItCannotListenOnToGVisor(t *testing.T) {
+	// As on a host without IPv6: the system's TCP cannot listen on the IPv6 address, so gVisor serves IPv6 TCP and the system IPv4 TCP.
+	prevTestListen := testSystemListen
+	t.Cleanup(func() { testSystemListen = prevTestListen })
+	testSystemListen = func(client *netstack.Net) func(netip.AddrPort) (net.Listener, error) {
+		listen := prevTestListen(client)
+		return func(addr netip.AddrPort) (net.Listener, error) {
+			if addr.Addr().Is6() {
+				return nil, errors.New("address family not supported by protocol")
+			}
+			return listen(addr)
+		}
+	}
+	env, conns := testMixedConns(t, testAddresses)
+	for _, tt := range []struct {
+		target string
+		system bool
+	}{
+		{"192.0.2.1:80", true},
+		{"[2001:db8::1]:443", false},
+	} {
+		client := env.dialTCP(t, tt.target)
+		testDeliver(t, client, client, "hello")
+		select {
+		case conn := <-conns:
+			if _, ok := conn.(*systemConn); ok != tt.system {
+				t.Errorf("handler's conn of %s is %T, want the system's: %v", tt.target, conn, tt.system)
+			}
+		case <-time.After(testWait):
+			t.Fatalf("no conn of %s reached the handler", tt.target)
+		}
+		client.Close()
+	}
+}
+
 func TestMixedListenFailureFailsServe(t *testing.T) {
 	prev := listenSystemTCP
 	t.Cleanup(func() { listenSystemTCP = prev })
