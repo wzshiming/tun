@@ -11,6 +11,8 @@ import (
 	"time"
 
 	wgtun "golang.zx2c4.com/wireguard/tun"
+
+	"github.com/wzshiming/tun/internal/netconf"
 )
 
 // ttLiveOps records the steps applyLocal takes, failing those of fail.
@@ -34,28 +36,28 @@ func ttVerb(add bool) string {
 	return "del"
 }
 
-func (o *ttLiveOps) liveOps() liveOps {
-	return liveOps{
-		setMTU: func(_ context.Context, mtu int, _ Config) error { return o.do(fmt.Sprint("mtu ", mtu)) },
-		address: func(_ context.Context, add bool, p netip.Prefix, _ Config) error {
+func (o *ttLiveOps) liveOps() netconf.Ops {
+	return netconf.Ops{
+		SetMTU: func(_ context.Context, mtu int, _ netconf.Config) error { return o.do(fmt.Sprint("mtu ", mtu)) },
+		Address: func(_ context.Context, add bool, p netip.Prefix, _ netconf.Config) error {
 			return o.do("addr " + ttVerb(add) + " " + p.String())
 		},
-		route: func(_ context.Context, add bool, p netip.Prefix) error {
+		Route: func(_ context.Context, add bool, p netip.Prefix) error {
 			return o.do("route " + ttVerb(add) + " " + p.String())
 		},
 	}
 }
 
 // ttLiveDevice returns a Device opened as cfg, with warnings, whose changes o records.
-func ttLiveDevice(cfg Config, warnings []string, o *ttLiveOps) *Device {
+func ttLiveDevice(cfg netconf.Config, warnings []string, o *ttLiveOps) *Device {
 	ops := o.liveOps()
-	return &Device{live: newLive(cfg, heldOf(cfg, warnings), nil, func(ctx context.Context, now held, to Config) (*held, []string, error) {
-		return applyLocal(ctx, ops, cfg, now, to)
+	return &Device{live: newLive(cfg, netconf.HeldOf(cfg, warnings), nil, func(ctx context.Context, now netconf.Held, to netconf.Config) (*netconf.Held, []string, error) {
+		return netconf.Apply(ctx, ops, cfg, now, to)
 	})}
 }
 
-func ttLiveConfig(addrs, routes string) Config {
-	return Config{Addresses: ttPrefixes(strings.Fields(addrs)...), MTU: 1500, Routes: ttPrefixes(strings.Fields(routes)...)}
+func ttLiveConfig(addrs, routes string) netconf.Config {
+	return netconf.Config{Addresses: ttPrefixes(strings.Fields(addrs)...), MTU: 1500, Routes: ttPrefixes(strings.Fields(routes)...)}
 }
 
 func TestReconfigureRoutesAddsTheNewBeforeDeletingTheOld(t *testing.T) {
@@ -98,7 +100,7 @@ func TestReconfigureMovesAnAddressKeepingItsFamilyWholeMeanwhile(t *testing.T) {
 	}
 	got := dev.Config()
 	if !slices.Equal(got.Addresses, to.Addresses) || got.MTU != 1400 || !slices.Equal(got.Routes, to.Routes) {
-		t.Errorf("Config = %+v, want the addresses, MTU and routes of %+v", got, to)
+		t.Errorf("netconf.Config = %+v, want the addresses, MTU and routes of %+v", got, to)
 	}
 }
 
@@ -115,14 +117,14 @@ func TestReconfigureAddsAFamilyAndTakesOneAway(t *testing.T) {
 	}
 	// None is left at all: the TUN is only up.
 	o.ops = nil
-	if _, err := dev.Reconfigure(t.Context(), Config{MTU: 1500}); err != nil {
+	if _, err := dev.Reconfigure(t.Context(), netconf.Config{MTU: 1500}); err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"route del 2001:db8::/32", "addr del fd00::1/64"}; !slices.Equal(o.ops, want) {
 		t.Errorf("ops = %q, want %q", o.ops, want)
 	}
 	if !dev.Routes().IsEmpty() || len(dev.Config().Addresses) != 0 {
-		t.Errorf("Config = %+v, want no address or route", dev.Config())
+		t.Errorf("netconf.Config = %+v, want no address or route", dev.Config())
 	}
 }
 
@@ -150,7 +152,7 @@ func TestReconfigureOnlyWarnsOfIPv6BesideIPv4(t *testing.T) {
 		t.Errorf("ops = %q, want %q: the rest of IPv6 left out", o.ops, want)
 	}
 	if got := dev.Config(); !slices.Equal(got.Addresses, cfg.Addresses) || !slices.Equal(got.Routes, cfg.Routes) {
-		t.Errorf("Config = %+v, want IPv4 alone", got)
+		t.Errorf("netconf.Config = %+v, want IPv4 alone", got)
 	}
 }
 
@@ -172,11 +174,11 @@ func TestReconfigureStartsFromWhatOpenHeld(t *testing.T) {
 
 func TestReconfigureRefusesBeforeAnyChange(t *testing.T) {
 	cfg := ttLiveConfig("10.0.0.1/24", "")
-	for name, mutate := range map[string]func(*Config){
-		"a route without an address": func(c *Config) { c.Routes = ttPrefixes("2001:db8::/32") },
-		"another name":               func(c *Config) { c.Name = "other" },
-		"another table":              func(c *Config) { c.Linux.Table = 7 },
-		"another ring capacity":      func(c *Config) { c.Windows.RingCapacity = 1 << 20 },
+	for name, mutate := range map[string]func(*netconf.Config){
+		"a route without an address": func(c *netconf.Config) { c.Routes = ttPrefixes("2001:db8::/32") },
+		"another name":               func(c *netconf.Config) { c.Name = "other" },
+		"another table":              func(c *netconf.Config) { c.Linux.Table = 7 },
+		"another ring capacity":      func(c *netconf.Config) { c.Windows.RingCapacity = 1 << 20 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			o := &ttLiveOps{}
@@ -191,7 +193,7 @@ func TestReconfigureRefusesBeforeAnyChange(t *testing.T) {
 }
 
 func TestReconfigureOfADeviceOpenDidNotReturnFails(t *testing.T) {
-	if _, err := (&Device{}).Reconfigure(t.Context(), Config{MTU: 1500}); err == nil {
+	if _, err := (&Device{}).Reconfigure(t.Context(), netconf.Config{MTU: 1500}); err == nil {
 		t.Error("Reconfigure succeeded")
 	}
 	if !(&Device{}).Routes().IsEmpty() {
@@ -201,7 +203,7 @@ func TestReconfigureOfADeviceOpenDidNotReturnFails(t *testing.T) {
 
 func TestReconfigureThatLeavesTheTUNUnknownKeepsWhatWasKnown(t *testing.T) {
 	cfg := ttLiveConfig("10.0.0.1/24", "1.0.0.0/8")
-	dev := &Device{live: newLive(cfg, heldOf(cfg, nil), nil, func(context.Context, held, Config) (*held, []string, error) {
+	dev := &Device{live: newLive(cfg, netconf.HeldOf(cfg, nil), nil, func(context.Context, netconf.Held, netconf.Config) (*netconf.Held, []string, error) {
 		return nil, nil, errors.New("tt: helper gone")
 	})}
 	if _, err := dev.Reconfigure(t.Context(), ttLiveConfig("10.0.0.1/24", "2.0.0.0/8")); err == nil {
@@ -231,8 +233,8 @@ func TestReconfigureOfTheMTUAnnouncesItOnTheDevice(t *testing.T) {
 	cfg := ttLiveConfig("10.0.0.1/24", "")
 	o := &ttLiveOps{}
 	ops := o.liveOps()
-	dev := &Device{Device: ld, live: newLive(cfg, heldOf(cfg, nil), ld, func(ctx context.Context, now held, to Config) (*held, []string, error) {
-		return applyLocal(ctx, ops, cfg, now, to)
+	dev := &Device{Device: ld, live: newLive(cfg, netconf.HeldOf(cfg, nil), ld, func(ctx context.Context, now netconf.Held, to netconf.Config) (*netconf.Held, []string, error) {
+		return netconf.Apply(ctx, ops, cfg, now, to)
 	})}
 	next := func() wgtun.Event {
 		select {

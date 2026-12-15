@@ -15,6 +15,7 @@ import (
 
 	"github.com/wzshiming/elevate"
 
+	"github.com/wzshiming/tun/internal/netconf"
 	"github.com/wzshiming/tun/internal/privileged"
 )
 
@@ -94,12 +95,12 @@ func TestHelperReconfigureHasTheHelperReconfigureItsTUN(t *testing.T) {
 	go func() { code <- serveReconfigure(b, helper) }()
 
 	hc := &helperControl{conn: a}
-	h, _, err := hc.reconfigure(t.Context(), held{}, ttLiveConfig("10.0.0.1/24", "9.0.0.0/8"))
+	h, _, err := hc.reconfigure(t.Context(), netconf.Held{}, ttLiveConfig("10.0.0.1/24", "9.0.0.0/8"))
 	if err != nil || h == nil || !slices.Equal(h.Installed, ttPrefixes("9.0.0.0/8")) {
 		t.Errorf("reconfigure = %+v, %v, want [9.0.0.0/8] installed", h, err)
 	}
 	o.fail["route add 7.0.0.0/8"] = true
-	h, _, err = hc.reconfigure(t.Context(), held{}, ttLiveConfig("10.0.0.1/24", "7.0.0.0/8"))
+	h, _, err = hc.reconfigure(t.Context(), netconf.Held{}, ttLiveConfig("10.0.0.1/24", "7.0.0.0/8"))
 	if err == nil || h == nil || !slices.Equal(h.Installed, ttPrefixes("9.0.0.0/8")) {
 		t.Errorf("reconfigure = %+v, %v, want [9.0.0.0/8] installed and the failure", h, err)
 	}
@@ -117,11 +118,11 @@ func TestHelperReconfigureEndsWithItsContext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
 	hc := &helperControl{conn: a}
-	if h, _, err := hc.reconfigure(ctx, held{}, Config{MTU: 1500}); !errors.Is(err, context.DeadlineExceeded) || h != nil {
+	if h, _, err := hc.reconfigure(ctx, netconf.Held{}, netconf.Config{MTU: 1500}); !errors.Is(err, context.DeadlineExceeded) || h != nil {
 		t.Errorf("reconfigure = %v, %v, want the context's deadline and the TUN unknown", h, err)
 	}
 	// A late reply would answer the next request: the helper is lost for reconfiguring.
-	if _, _, err := hc.reconfigure(t.Context(), held{}, Config{MTU: 1500}); err == nil || !strings.Contains(err.Error(), "lost") {
+	if _, _, err := hc.reconfigure(t.Context(), netconf.Held{}, netconf.Config{MTU: 1500}); err == nil || !strings.Contains(err.Error(), "lost") {
 		t.Errorf("reconfigure after a failed one = %v, want the helper lost", err)
 	}
 }

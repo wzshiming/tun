@@ -17,6 +17,7 @@ import (
 
 	"github.com/wzshiming/tun"
 	"github.com/wzshiming/tun/internal/engine"
+	"github.com/wzshiming/tun/internal/netconf"
 	"github.com/wzshiming/tun/internal/privileged/launch"
 )
 
@@ -54,9 +55,9 @@ func Helper(args []string) int {
 }
 
 // engineConfig returns cfg as package engine takes it, as tun's own copy of it does; the tests hold the two to the same JSON.
-func engineConfig(cfg tun.Config) engine.Config {
-	return engine.Config{
+func engineConfig(cfg tun.Config) netconf.Config {
+	return netconf.Config{
 		Name: cfg.Name, Addresses: cfg.Addresses, MTU: cfg.MTU, Routes: cfg.Routes,
-		Linux: engine.LinuxConfig(cfg.Linux), Windows: engine.WindowsConfig(cfg.Windows),
+		Linux: netconf.LinuxConfig(cfg.Linux), Windows: netconf.WindowsConfig(cfg.Windows),
 	}
 }

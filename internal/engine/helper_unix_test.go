@@ -3,7 +3,6 @@
 package engine
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -12,9 +11,11 @@ import (
 	"testing"
 
 	wgtun "golang.zx2c4.com/wireguard/tun"
+
+	"github.com/wzshiming/tun/internal/netconf"
 )
 
-// ttSystemGuard stands in for the seams that create devices or run commands, so no test can reach the host network.
+// ttSystemGuard stands in for the seams that create devices or undo a configuration, so no test can reach the host network.
 type ttSystemGuard struct {
 	mu    sync.Mutex
 	calls []string
@@ -23,19 +24,15 @@ type ttSystemGuard struct {
 func ttGuardSystem(t *testing.T) *ttSystemGuard {
 	t.Helper()
 	g := &ttSystemGuard{}
-	prevTUN, prevRun, prevOutput := createTUN, runCommand, runOutput
-	t.Cleanup(func() { createTUN, runCommand, runOutput = prevTUN, prevRun, prevOutput })
+	prevTUN, prevUnconfigure := createTUN, unconfigure
+	t.Cleanup(func() { createTUN, unconfigure = prevTUN, prevUnconfigure })
 	createTUN = func(name string, mtu int) (wgtun.Device, error) {
 		g.record(fmt.Sprintf("createTUN(%q, %d)", name, mtu))
 		return nil, errors.New("tt: creating a TUN is disabled in tests")
 	}
-	runCommand = func(_ context.Context, argv []string) error {
-		g.record(fmt.Sprintf("runCommand(%q)", argv))
-		return errors.New("tt: running commands is disabled in tests")
-	}
-	runOutput = func(_ context.Context, argv []string) ([]byte, error) {
-		g.record(fmt.Sprintf("runOutput(%q)", argv))
-		return nil, errors.New("tt: running commands is disabled in tests")
+	unconfigure = func(cfg netconf.Config, index int) error {
+		g.record(fmt.Sprintf("unconfigure(%+v, %d)", cfg, index))
+		return errors.New("tt: unconfiguring is disabled in tests")
 	}
 	return g
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/wzshiming/elevate"
 	"github.com/wzshiming/elevate/connect"
 
+	"github.com/wzshiming/tun/internal/netconf"
 	"github.com/wzshiming/tun/internal/privileged"
 )
 
@@ -101,7 +102,7 @@ func TestOpenElevatesTestBinaryAndReturnsDenied(t *testing.T) {
 
 func TestOpenRelaysThroughHelper(t *testing.T) {
 	fake := ttRelayNewFakeDev()
-	open := func(context.Context, Config) (*Device, error) {
+	open := func(context.Context, netconf.Config) (*Device, error) {
 		return &Device{Device: fake, Interface: "tun", Warnings: []string{"w1"}}, nil
 	}
 	var launched []string

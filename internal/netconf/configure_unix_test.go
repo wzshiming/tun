@@ -1,6 +1,6 @@
 //go:build darwin || linux
 
-package engine
+package netconf
 
 import (
 	"context"
@@ -234,5 +234,18 @@ func TestStepsOfATUNWithoutAddressesOnlySetItUp(t *testing.T) {
 	}
 	if len(ss) != 1 || ss[0].after != nil || !slices.Contains(ss[0].argv, "up") {
 		t.Errorf("steps = %+v, want the one that sets the interface up, with nothing after it", ss)
+	}
+}
+
+// ttGuardSystem stands in for the seams that run commands, so no test can reach the host network, and puts them back once t ends.
+func ttGuardSystem(t *testing.T) {
+	t.Helper()
+	prevRun, prevOutput := runCommand, runOutput
+	t.Cleanup(func() { runCommand, runOutput = prevRun, prevOutput })
+	runCommand = func(context.Context, []string) error {
+		return errors.New("tt: running commands is disabled in tests")
+	}
+	runOutput = func(context.Context, []string) ([]byte, error) {
+		return nil, errors.New("tt: running commands is disabled in tests")
 	}
 }

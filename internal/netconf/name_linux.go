@@ -1,13 +1,13 @@
-package engine
+package netconf
 
 import (
 	"fmt"
 	"strings"
 )
 
-// linuxName returns the name pattern a Linux TUN is created with, in which the kernel replaces "%d" with a free index.
-func linuxName(cfg Config) string {
-	name := cfg.name()
+// LinuxName returns the name pattern a Linux TUN is created with, in which the kernel replaces "%d" with a free index.
+func LinuxName(cfg Config) string {
+	name := cfg.IfName()
 	if !strings.Contains(name, "%d") {
 		name += "%d"
 	}
@@ -20,7 +20,7 @@ func validateName(name string) error {
 		return err
 	}
 	// The pattern itself, "%d" included, must fit the ifreq name field.
-	if pattern := linuxName(Config{Name: name}); len(pattern) > 15 {
+	if pattern := LinuxName(Config{Name: name}); len(pattern) > 15 {
 		return fmt.Errorf("tun: interface name pattern %q is %d bytes, longer than 15", pattern, len(pattern))
 	}
 	return nil

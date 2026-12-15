@@ -4,6 +4,8 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+
+	"github.com/wzshiming/tun/internal/netconf"
 )
 
 func TestCleanRejectsAConfigOpenRejects(t *testing.T) {
@@ -16,7 +18,7 @@ func TestCleanRejectsAConfigOpenRejects(t *testing.T) {
 	if err := CleanElevated(t.Context(), cfg, ttStart); err == nil || err.Error() != openErr.Error() {
 		t.Errorf("Clean of two IPv4 addresses = %v, want Open's %q", err, openErr)
 	}
-	if err := CleanElevated(t.Context(), Config{}, ttStart); err == nil || !strings.HasPrefix(err.Error(), "tun:") {
+	if err := CleanElevated(t.Context(), netconf.Config{}, ttStart); err == nil || !strings.HasPrefix(err.Error(), "tun:") {
 		t.Errorf("Clean of an empty config = %v, want an error of tun", err)
 	}
 }

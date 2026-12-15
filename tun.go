@@ -14,19 +14,19 @@ import (
 	"net/netip"
 	"time"
 
-	wgtun "golang.zx2c4.com/wireguard/tun"
-
 	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/flowlog"
 	"github.com/wzshiming/netflow/handler/tcp"
 	"github.com/wzshiming/netflow/handler/udp"
 	"github.com/wzshiming/netflow/netset"
 	"github.com/wzshiming/netflow/rule"
-	"github.com/wzshiming/tun/bypass"
-	"github.com/wzshiming/tun/internal/unrouted"
+	wgtun "golang.zx2c4.com/wireguard/tun"
 
+	"github.com/wzshiming/tun/bypass"
 	"github.com/wzshiming/tun/internal/engine"
+	"github.com/wzshiming/tun/internal/netconf"
 	"github.com/wzshiming/tun/internal/stack"
+	"github.com/wzshiming/tun/internal/unrouted"
 )
 
 // ErrNotElevated is the error of Open and Clean in a process without administrator privileges, which they need and do not prompt for:
@@ -84,15 +84,15 @@ type WindowsConfig struct {
 }
 
 // engineConfig returns cfg as package engine takes it; elevated has a copy of it, which its tests hold to the same JSON as this one's.
-func engineConfig(cfg Config) engine.Config {
-	return engine.Config{
+func engineConfig(cfg Config) netconf.Config {
+	return netconf.Config{
 		Name: cfg.Name, Addresses: cfg.Addresses, MTU: cfg.MTU, Routes: cfg.Routes,
-		Linux: engine.LinuxConfig(cfg.Linux), Windows: engine.WindowsConfig(cfg.Windows),
+		Linux: netconf.LinuxConfig(cfg.Linux), Windows: netconf.WindowsConfig(cfg.Windows),
 	}
 }
 
 // fromEngineConfig is the inverse of engineConfig.
-func fromEngineConfig(cfg engine.Config) Config {
+func fromEngineConfig(cfg netconf.Config) Config {
 	return Config{
 		Name: cfg.Name, Addresses: cfg.Addresses, MTU: cfg.MTU, Routes: cfg.Routes,
 		Linux: LinuxConfig(cfg.Linux), Windows: WindowsConfig(cfg.Windows),
@@ -140,7 +140,7 @@ func DefaultExclude() netset.Prefixes {
 
 // Validate reports what of cfg Open would refuse, such as a route of a family without an address, without opening anything.
 func Validate(cfg Config) error {
-	return engine.Validate(engineConfig(cfg))
+	return netconf.Validate(engineConfig(cfg))
 }
 
 // Device is an open, configured TUN.

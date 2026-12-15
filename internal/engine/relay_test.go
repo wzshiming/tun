@@ -18,6 +18,7 @@ import (
 	wgtun "golang.zx2c4.com/wireguard/tun"
 
 	"github.com/wzshiming/tun/internal/frame"
+	"github.com/wzshiming/tun/internal/netconf"
 )
 
 // ttRelayFakeDev is a wgtun.Device whose Read yields the packets sent to in and whose Write sends the packets to out.
@@ -121,7 +122,7 @@ func ttRelaySwapLaunch(t *testing.T, launch func(context.Context, string, []stri
 }
 
 // ttRelayLaunch returns a launch that records its arguments and runs serveHelper in a goroutine, connected back as Helper is.
-func ttRelayLaunch(open func(context.Context, Config) (*Device, error), gotArgs *[]string) func(context.Context, string, []string) (elevate.Proc, error) {
+func ttRelayLaunch(open func(context.Context, netconf.Config) (*Device, error), gotArgs *[]string) func(context.Context, string, []string) (elevate.Proc, error) {
 	return func(_ context.Context, exe string, args []string) (elevate.Proc, error) {
 		*gotArgs = append([]string{exe}, args...)
 		proc := &ttRelayProc{done: make(chan struct{})}
@@ -144,8 +145,8 @@ func ttRelayLaunch(open func(context.Context, Config) (*Device, error), gotArgs 
 
 func TestOpenViaRelayReturnsRelayedDevice(t *testing.T) {
 	fake := ttRelayNewFakeDev()
-	var gotCfg Config
-	open := func(_ context.Context, cfg Config) (*Device, error) {
+	var gotCfg netconf.Config
+	open := func(_ context.Context, cfg netconf.Config) (*Device, error) {
 		gotCfg = cfg
 		return &Device{Device: fake, Interface: "tun", Warnings: []string{"w1"}}, nil
 	}
@@ -211,7 +212,7 @@ func (p *ttRelayHeldProc) Wait() error {
 // ttRelayOpenHeld opens a relayed device whose helper process lingers until release is closed.
 func ttRelayOpenHeld(t *testing.T, release chan struct{}) *Device {
 	t.Helper()
-	open := func(context.Context, Config) (*Device, error) {
+	open := func(context.Context, netconf.Config) (*Device, error) {
 		return &Device{Device: ttRelayNewFakeDev(), Interface: "tun"}, nil
 	}
 	var args []string
@@ -269,7 +270,7 @@ func (p *ttRelayCtxProc) Wait() error {
 }
 
 func TestRelayCloseWaitsForTheHelperAfterOpensCtxIsCancelled(t *testing.T) {
-	open := func(context.Context, Config) (*Device, error) {
+	open := func(context.Context, netconf.Config) (*Device, error) {
 		return &Device{Device: ttRelayNewFakeDev(), Interface: "tun"}, nil
 	}
 	var args []string
@@ -328,7 +329,7 @@ func TestRelayCloseGivesUpOnAHelperThatDoesNotExit(t *testing.T) {
 }
 
 func TestOpenViaRelaySurfacesReplyError(t *testing.T) {
-	open := func(context.Context, Config) (*Device, error) { return nil, errors.New("no adapter today") }
+	open := func(context.Context, netconf.Config) (*Device, error) { return nil, errors.New("no adapter today") }
 	var args []string
 	ttRelaySwapLaunch(t, ttRelayLaunch(open, &args))
 	_, err := openViaRelay(t.Context(), ttDefaultConfig(), ttStartExe("x"))
@@ -446,10 +447,10 @@ func TestServeHelperRejectsInvalidRequest(t *testing.T) {
 	defer a.Close()
 	a.SetDeadline(time.Now().Add(5 * time.Second))
 	opened := false
-	open := func(context.Context, Config) (*Device, error) { opened = true; return nil, errors.New("tt") }
+	open := func(context.Context, netconf.Config) (*Device, error) { opened = true; return nil, errors.New("tt") }
 	code := make(chan int, 1)
 	go func() { code <- serveHelper(b, open) }()
-	frame.Write(a, Config{MTU: 1})
+	frame.Write(a, netconf.Config{MTU: 1})
 	var rep reply
 	if err := frame.Read(a, &rep); err != nil || rep.Error == "" {
 		t.Errorf("reply = %+v, %v, want an error reply", rep, err)
@@ -462,13 +463,13 @@ func TestServeHelperRejectsInvalidRequest(t *testing.T) {
 func TestOpenViaRelayReconfigureHasTheHelperReconfigureItsTUN(t *testing.T) {
 	fake := ttRelayNewFakeDev()
 	o := &ttLiveOps{fail: map[string]bool{}}
-	open := func(_ context.Context, cfg Config) (*Device, error) {
+	open := func(_ context.Context, cfg netconf.Config) (*Device, error) {
 		d := ttLiveDevice(cfg, nil, o)
 		d.Device, d.Interface = fake, "tun"
 		return d, nil
 	}
 	var args []string
-	cfg := Config{Name: "tt0", Addresses: ttPrefixes("10.0.0.1/24"), MTU: 1500, Routes: ttPrefixes("1.0.0.0/8")}
+	cfg := netconf.Config{Name: "tt0", Addresses: ttPrefixes("10.0.0.1/24"), MTU: 1500, Routes: ttPrefixes("1.0.0.0/8")}
 	ttRelaySwapLaunch(t, ttRelayLaunch(open, &args))
 	dev, err := openViaRelay(t.Context(), cfg, ttStartExe("/x/app.exe"))
 	if err != nil {

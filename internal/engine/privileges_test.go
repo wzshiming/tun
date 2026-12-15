@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/wzshiming/elevate"
+
+	"github.com/wzshiming/tun/internal/netconf"
 	"github.com/wzshiming/tun/internal/privileged"
 )
 
@@ -28,7 +30,7 @@ func TestOpenAndCleanWithoutPrivilegesReturnErrNotElevatedWithoutPrompting(t *te
 	if err := Clean(t.Context(), ttDefaultConfig()); err != nil && err != ErrNotElevated {
 		t.Errorf("Clean without privileges = %v, want ErrNotElevated, or nil where it has nothing to remove", err)
 	}
-	if _, err := Open(t.Context(), Config{}); err == nil || err == ErrNotElevated {
+	if _, err := Open(t.Context(), netconf.Config{}); err == nil || err == ErrNotElevated {
 		t.Errorf("Open of an empty config = %v, want what Validate refuses first", err)
 	}
 }

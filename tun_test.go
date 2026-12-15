@@ -11,12 +11,12 @@ import (
 	"strings"
 	"testing"
 
-	wgtun "golang.zx2c4.com/wireguard/tun"
-
 	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/netset"
 	"github.com/wzshiming/netflow/rule"
-	"github.com/wzshiming/tun/internal/engine"
+	wgtun "golang.zx2c4.com/wireguard/tun"
+
+	"github.com/wzshiming/tun/internal/netconf"
 	"github.com/wzshiming/tun/internal/stack"
 	"github.com/wzshiming/tun/internal/unrouted"
 )
@@ -32,15 +32,15 @@ func TestDefaultConfigIsValid(t *testing.T) {
 		t.Errorf("DefaultConfig().Routes = %v, want DefaultRoutes of its addresses, %v", cfg.Routes, want)
 	}
 	private := netip.MustParseAddr("10.1.2.3")
-	if !engine.CaptureRoutes(engineConfig(cfg)).Contains(private) {
+	if !netconf.CaptureRoutes(engineConfig(cfg)).Contains(private) {
 		t.Errorf("CaptureRoutes(DefaultConfig()) leaves %v, a private address the default route would take, uncaptured", private)
 	}
 	loopback := netip.MustParseAddr("127.0.0.1")
-	if engine.CaptureRoutes(engineConfig(cfg)).Contains(loopback) {
+	if netconf.CaptureRoutes(engineConfig(cfg)).Contains(loopback) {
 		t.Errorf("CaptureRoutes(DefaultConfig()) captures %v", loopback)
 	}
 	nat64 := netip.MustParseAddr("64:ff9b::c000:201")
-	if !engine.CaptureRoutes(engineConfig(cfg)).Contains(nat64) {
+	if !netconf.CaptureRoutes(engineConfig(cfg)).Contains(nat64) {
 		t.Errorf("CaptureRoutes(DefaultConfig()) leaves %v, an IPv4 host behind NAT64, uncaptured", nat64)
 	}
 }

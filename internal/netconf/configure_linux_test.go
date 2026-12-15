@@ -1,4 +1,4 @@
-package engine
+package netconf
 
 import (
 	"errors"
@@ -7,9 +7,8 @@ import (
 	"slices"
 	"testing"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/wzshiming/netflow/defaultroute/netlink"
+	"golang.org/x/sys/unix"
 )
 
 const ttIfName = "tun0"

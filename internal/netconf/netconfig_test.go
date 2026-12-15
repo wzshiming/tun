@@ -1,6 +1,6 @@
 //go:build windows
 
-package engine
+package netconf
 
 import (
 	"context"
@@ -10,9 +10,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/wzshiming/netflow/netset"
 )
 
-// ttWinLocalFake records the calls configureVia makes; fail names the calls that fail and onCall runs before each.
+// ttWinLocalFake records the calls ConfigureVia makes; fail names the calls that fail and onCall runs before each.
 type ttWinLocalFake struct {
 	calls  []string
 	routes map[bool][]netip.Prefix
@@ -56,9 +58,9 @@ var errWinLocalBoom = errors.New("boom")
 func TestConfigureViaConfiguresEachFamilyInterfaceThenAddressThenRoutes(t *testing.T) {
 	cfg := ttDefaultConfig()
 	f := &ttWinLocalFake{}
-	warnings, err := configureVia(t.Context(), cfg, f)
+	warnings, err := ConfigureVia(t.Context(), cfg, f)
 	if err != nil || len(warnings) != 0 {
-		t.Fatalf("configureVia = %q, %v, want no warnings and no error", warnings, err)
+		t.Fatalf("ConfigureVia = %q, %v, want no warnings and no error", warnings, err)
 	}
 	want := []string{
 		"setInterface v4 1500", "setAddress 198.18.0.1/30", "addRoutes v4",
@@ -78,8 +80,8 @@ func TestConfigureViaSkipsAFamilyWithoutAddress(t *testing.T) {
 	cfg.Addresses = ttPrefixes("fd00:6a77:7761::1/64")
 	cfg.Routes = ttRoutes(cfg.Addresses)
 	f := &ttWinLocalFake{}
-	if _, err := configureVia(t.Context(), cfg, f); err != nil {
-		t.Fatalf("configureVia: %v", err)
+	if _, err := ConfigureVia(t.Context(), cfg, f); err != nil {
+		t.Fatalf("ConfigureVia: %v", err)
 	}
 	want := []string{"setInterface v6 1500", "setAddress fd00:6a77:7761::1/64", "addRoutes v6"}
 	if !slices.Equal(f.calls, want) {
@@ -89,9 +91,9 @@ func TestConfigureViaSkipsAFamilyWithoutAddress(t *testing.T) {
 
 func TestConfigureViaWarnsAndSkipsIPv6WhenIPv4IsConfigured(t *testing.T) {
 	f := &ttWinLocalFake{fail: map[string]error{"setAddress fd00:6a77:7761::1/64": errWinLocalBoom}}
-	warnings, err := configureVia(t.Context(), ttDefaultConfig(), f)
+	warnings, err := ConfigureVia(t.Context(), ttDefaultConfig(), f)
 	if err != nil {
-		t.Fatalf("configureVia: %v, want an IPv6 failure to only warn", err)
+		t.Fatalf("ConfigureVia: %v, want an IPv6 failure to only warn", err)
 	}
 	if want := []string{"ipv6: set address fd00:6a77:7761::1/64: boom"}; !slices.Equal(warnings, want) {
 		t.Errorf("warnings = %q, want %q", warnings, want)
@@ -106,17 +108,17 @@ func TestConfigureViaFailsOnIPv6WithoutIPv4(t *testing.T) {
 	cfg.Addresses = ttPrefixes("fd00:6a77:7761::1/64")
 	cfg.Routes = ttRoutes(cfg.Addresses)
 	f := &ttWinLocalFake{fail: map[string]error{"addRoutes v6": errWinLocalBoom}}
-	warnings, err := configureVia(t.Context(), cfg, f)
+	warnings, err := ConfigureVia(t.Context(), cfg, f)
 	if !errors.Is(err, errWinLocalBoom) || !strings.Contains(err.Error(), "routes") {
-		t.Errorf("configureVia = %q, %v; want an error naming the routes step and wrapping %v", warnings, err, errWinLocalBoom)
+		t.Errorf("ConfigureVia = %q, %v; want an error naming the routes step and wrapping %v", warnings, err, errWinLocalBoom)
 	}
 }
 
 func TestConfigureViaFailsOnIPv4AndStops(t *testing.T) {
 	f := &ttWinLocalFake{fail: map[string]error{"setInterface v4 1500": errWinLocalBoom}}
-	_, err := configureVia(t.Context(), ttDefaultConfig(), f)
+	_, err := ConfigureVia(t.Context(), ttDefaultConfig(), f)
 	if !errors.Is(err, errWinLocalBoom) || !strings.Contains(err.Error(), "ipv4: set interface") {
-		t.Errorf("configureVia = %v, want an error naming the ipv4 interface step and wrapping %v", err, errWinLocalBoom)
+		t.Errorf("ConfigureVia = %v, want an error naming the ipv4 interface step and wrapping %v", err, errWinLocalBoom)
 	}
 	if want := []string{"setInterface v4 1500"}; !slices.Equal(f.calls, want) {
 		t.Errorf("calls = %q, want only %q", f.calls, want)
@@ -127,9 +129,9 @@ func TestConfigureViaStopsBetweenStepsOnceCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	f := &ttWinLocalFake{onCall: func(string) { cancel() }}
-	_, err := configureVia(ctx, ttDefaultConfig(), f)
+	_, err := ConfigureVia(ctx, ttDefaultConfig(), f)
 	if err != context.Canceled {
-		t.Errorf("configureVia = %v, want exactly %v", err, context.Canceled)
+		t.Errorf("ConfigureVia = %v, want exactly %v", err, context.Canceled)
 	}
 	if len(f.calls) != 1 {
 		t.Errorf("calls = %q, want none after the cancel", f.calls)
@@ -144,12 +146,28 @@ func (f *ttWinLocalFake) FlushAddresses(v6 bool) error {
 	return f.do("flushAddresses " + ttWinLocalFamily(v6))
 }
 
-// ttWinLiveDevice returns a Device opened as cfg whose changes go to f through viaOps.
-func ttWinLiveDevice(cfg Config, f *ttWinLocalFake) *Device {
-	ops := viaOps(f)
-	return &Device{live: newLive(cfg, heldOf(cfg, nil), nil, func(ctx context.Context, now held, to Config) (*held, []string, error) {
-		return applyLocal(ctx, ops, cfg, now, to)
-	})}
+// ttWinLive is a TUN opened as cfg whose changes go to f through ViaOps.
+type ttWinLive struct {
+	cfg Config
+	ops Ops
+	now Held
+}
+
+func ttWinLiveDevice(cfg Config, f *ttWinLocalFake) *ttWinLive {
+	return &ttWinLive{cfg: cfg, ops: ViaOps(f), now: HeldOf(cfg, nil)}
+}
+
+func (d *ttWinLive) Reconfigure(ctx context.Context, to Config) ([]string, error) {
+	h, warnings, err := Apply(ctx, d.ops, d.cfg, d.now, to)
+	if h != nil {
+		d.now = *h
+	}
+	return warnings, err
+}
+
+// Routes returns what the TUN captures, its routes less the subnets of its addresses.
+func (d *ttWinLive) Routes() netset.Prefixes {
+	return netset.PrefixesOf(d.now.Installed...).Difference(netset.PrefixesOf(d.now.Addresses...))
 }
 
 func TestViaOpsAddTheNewRoutesBeforeDeletingTheOld(t *testing.T) {

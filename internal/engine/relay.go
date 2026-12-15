@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/wzshiming/tun/internal/frame"
+	"github.com/wzshiming/tun/internal/netconf"
 	"github.com/wzshiming/tun/internal/privileged"
 	"github.com/wzshiming/tun/internal/relay"
 )
@@ -24,7 +25,7 @@ var helperExitTimeout = 5 * time.Second
 const helperDeadline = 10 * time.Second
 
 // openViaRelay launches the helper with start and returns a Device relaying the packets of the TUN the helper opens.
-func openViaRelay(ctx context.Context, cfg Config, start privileged.Start) (*Device, error) {
+func openViaRelay(ctx context.Context, cfg netconf.Config, start privileged.Start) (*Device, error) {
 	h, err := start(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -47,19 +48,19 @@ func openViaRelay(ctx context.Context, cfg Config, start privileged.Start) (*Dev
 	conn.SetDeadline(time.Time{})
 	dev := relay.New(conn, rep.Name, cfg.MTU)
 	dev.Exited, dev.ExitTimeout = h.Done(), helperExitTimeout
-	hd := heldOf(cfg, rep.Warnings)
+	hd := netconf.HeldOf(cfg, rep.Warnings)
 	if rep.Held != nil {
 		hd = *rep.Held
 	}
 	ld := newLiveDevice(dev, hd.MTU, nil)
-	l := newLive(cfg, hd, ld, func(ctx context.Context, _ held, to Config) (*held, []string, error) {
+	l := newLive(cfg, hd, ld, func(ctx context.Context, _ netconf.Held, to netconf.Config) (*netconf.Held, []string, error) {
 		return relayReconfigure(ctx, dev, to)
 	})
 	return &Device{Device: ld, Interface: rep.Name, Warnings: rep.Warnings, live: l}, nil
 }
 
 // relayReconfigure has the helper at the other end of dev reconfigure its TUN to to.
-func relayReconfigure(ctx context.Context, dev *relay.Device, to Config) (*held, []string, error) {
+func relayReconfigure(ctx context.Context, dev *relay.Device, to netconf.Config) (*netconf.Held, []string, error) {
 	req, err := json.Marshal(reconfigureRequest{Config: to})
 	if err != nil {
 		return nil, nil, err
@@ -76,7 +77,7 @@ func relayReconfigure(ctx context.Context, dev *relay.Device, to Config) (*held,
 }
 
 // serveHelper is the tun-helper side of openViaRelay: it opens the requested TUN with open and relays its packets over conn until either ends.
-func serveHelper(conn net.Conn, open func(context.Context, Config) (*Device, error)) int {
+func serveHelper(conn net.Conn, open func(context.Context, netconf.Config) (*Device, error)) int {
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(helperDeadline))
 	dev := openRequested(conn, open)

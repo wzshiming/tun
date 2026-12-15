@@ -7,11 +7,12 @@ import (
 
 	"github.com/wzshiming/tun/internal/guid"
 	"github.com/wzshiming/tun/internal/ipconfig"
+	"github.com/wzshiming/tun/internal/netconf"
 	"github.com/wzshiming/tun/internal/wintun"
 )
 
 // openLocal creates and configures the Wintun adapter in this process, which must be elevated.
-func openLocal(ctx context.Context, cfg Config) (*Device, error) {
+func openLocal(ctx context.Context, cfg netconf.Config) (*Device, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -20,39 +21,39 @@ func openLocal(ctx context.Context, cfg Config) (*Device, error) {
 	if cfg.Windows.GUID != "" {
 		id, _ = guid.Parse(cfg.Windows.GUID)
 	}
-	dev, err := wintun.New(cfg.name(), cfg.MTU, cfg.Windows.RingCapacity, id)
+	dev, err := wintun.New(cfg.IfName(), cfg.MTU, cfg.Windows.RingCapacity, id)
 	if err != nil {
 		return nil, err
 	}
 	name, err := dev.Name()
 	var warnings []string
 	if err == nil {
-		warnings, err = configureVia(ctx, cfg, ipconfig.LUID(dev.LUID()))
+		warnings, err = netconf.ConfigureVia(ctx, cfg, ipconfig.LUID(dev.LUID()))
 	}
 	if err != nil {
 		dev.Close()
 		return nil, err
 	}
 	// The rule only matters to the mixed stack, so failing to add it only warns.
-	if err := allowPeers(name, heldOf(cfg, warnings).Addresses); err != nil {
+	if err := netconf.AllowPeers(name, netconf.HeldOf(cfg, warnings).Addresses); err != nil {
 		warnings = append(warnings, fmt.Sprintf("firewall: %v", err))
 	}
 	ld := newLiveDevice(dev, cfg.MTU, func() error {
-		removePeers(name)
+		netconf.RemovePeers(name)
 		return nil
 	})
-	ops := viaOps(ipconfig.LUID(dev.LUID()))
-	ops.after = func(_ context.Context, from, to Config) string {
+	ops := netconf.ViaOps(ipconfig.LUID(dev.LUID()))
+	ops.After = func(_ context.Context, from, to netconf.Config) string {
 		if slices.Equal(from.Addresses, to.Addresses) {
 			return ""
 		}
-		if err := allowPeers(name, to.Addresses); err != nil {
+		if err := netconf.AllowPeers(name, to.Addresses); err != nil {
 			return fmt.Sprintf("firewall: %v", err)
 		}
 		return ""
 	}
-	l := newLive(cfg, heldOf(cfg, warnings), ld, func(ctx context.Context, now held, to Config) (*held, []string, error) {
-		return applyLocal(ctx, ops, cfg, now, to)
+	l := newLive(cfg, netconf.HeldOf(cfg, warnings), ld, func(ctx context.Context, now netconf.Held, to netconf.Config) (*netconf.Held, []string, error) {
+		return netconf.Apply(ctx, ops, cfg, now, to)
 	})
 	return &Device{Device: ld, Interface: name, Warnings: warnings, live: l}, nil
 }

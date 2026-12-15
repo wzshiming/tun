@@ -7,20 +7,27 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
+	"slices"
 	"time"
 
 	wgtun "golang.zx2c4.com/wireguard/tun"
 
 	"github.com/wzshiming/tun/internal/frame"
+	"github.com/wzshiming/tun/internal/netconf"
 	"github.com/wzshiming/tun/internal/peercred"
 	"github.com/wzshiming/tun/internal/privileged"
 )
 
-var createTUN = createPlatformTUN
+// createTUN and unconfigure are the seams of tests.
+var (
+	createTUN   = createPlatformTUN
+	unconfigure = netconf.Unconfigure
+)
 
 // openByHelper is OpenElevated of a process without administrator privileges: the helper hands the TUN back and holds its configuration until the Device is closed.
-func openByHelper(ctx context.Context, cfg Config, start privileged.Start) (*Device, error) {
+func openByHelper(ctx context.Context, cfg netconf.Config, start privileged.Start) (*Device, error) {
 	h, err := start(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -65,7 +72,7 @@ func openByHelper(ctx context.Context, cfg Config, start privileged.Start) (*Dev
 		releaseHelper(h)
 		return nil
 	}
-	hd := heldOf(cfg, rep.Warnings)
+	hd := netconf.HeldOf(cfg, rep.Warnings)
 	if rep.Held != nil {
 		hd = *rep.Held
 	}
@@ -83,7 +90,7 @@ type helperControl struct {
 }
 
 // reconfigure has the helper reconfigure its TUN to to, waiting for its reply until ctx ends; the live it serves makes one call at a time.
-func (hc *helperControl) reconfigure(ctx context.Context, _ held, to Config) (*held, []string, error) {
+func (hc *helperControl) reconfigure(ctx context.Context, _ netconf.Held, to netconf.Config) (*netconf.Held, []string, error) {
 	if hc.lost != nil {
 		return nil, nil, fmt.Errorf("tun: tun helper lost after an earlier failure: %w", hc.lost)
 	}
@@ -135,7 +142,7 @@ func releaseHelper(h privileged.Helper) {
 
 // openLocal creates and configures the TUN in this process, which must be root.
 // The device keeps the configuration current as the network changes until it is closed, and then undoes what the TUN would leave behind.
-func openLocal(ctx context.Context, cfg Config) (*Device, error) {
+func openLocal(ctx context.Context, cfg netconf.Config) (*Device, error) {
 	dev, err := createTUN(createTUNName(cfg), cfg.MTU)
 	if err != nil {
 		return nil, err
@@ -149,7 +156,7 @@ func openLocal(ctx context.Context, cfg Config) (*Device, error) {
 		dev.Close()
 		return nil, err
 	}
-	warnings, err := configure(ctx, defaultTools(), name, cfg, runCommand)
+	warnings, err := netconf.Configure(ctx, name, cfg)
 	if err != nil {
 		dev.Close()
 		if uerr := unconfigure(cfg, iface.Index); uerr != nil {
@@ -159,18 +166,17 @@ func openLocal(ctx context.Context, cfg Config) (*Device, error) {
 	}
 	// The device keeps what the TUN holds, which release undoes, as Reconfigure changes it.
 	var l *live
-	stop := follow(defaultTools(), name, func() bool {
-		a4, _ := addresses(l.now.Load().config(cfg))
-		return a4.IsValid()
-	}, runCommand)
+	stop := netconf.Follow(name, func() bool {
+		return slices.ContainsFunc(l.now.Load().Addresses, func(p netip.Prefix) bool { return p.Addr().Is4() })
+	})
 	release := func() error {
 		stop()
-		return unconfigure(l.now.Load().config(cfg), iface.Index)
+		return unconfigure(l.now.Load().Config(cfg), iface.Index)
 	}
 	ld := newLiveDevice(dev, cfg.MTU, release)
-	ops := liveOpsOf(defaultTools(), name, iface.Index, cfg, runCommand)
-	l = newLive(cfg, heldOf(cfg, warnings), ld, func(ctx context.Context, now held, to Config) (*held, []string, error) {
-		return applyLocal(ctx, ops, cfg, now, to)
+	ops := netconf.LocalOps(name, iface.Index, cfg)
+	l = newLive(cfg, netconf.HeldOf(cfg, warnings), ld, func(ctx context.Context, now netconf.Held, to netconf.Config) (*netconf.Held, []string, error) {
+		return netconf.Apply(ctx, ops, cfg, now, to)
 	})
 	return &Device{Device: ld, Interface: name, Warnings: warnings, live: l}, nil
 }

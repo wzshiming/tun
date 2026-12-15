@@ -10,23 +10,25 @@ import (
 	"testing"
 
 	"github.com/wzshiming/elevate"
-	"github.com/wzshiming/netflow/netset"
-
 	"github.com/wzshiming/netflow/defaultroute/netlink"
+	"github.com/wzshiming/netflow/netset"
+	"golang.org/x/sys/unix"
+
 	"github.com/wzshiming/tun/internal/frame"
+	"github.com/wzshiming/tun/internal/netconf"
 	"github.com/wzshiming/tun/internal/privileged"
 )
 
 // TestCleanRemovesTheRulesAKilledTUNLeft configures veth tt0, standing in for the TUN, in a new network namespace,
 // and removes it as the kernel does the TUN of a killed process: Clean leaves its rules while it is up, and removes them once it is gone.
 func TestCleanRemovesTheRulesAKilledTUNLeft(t *testing.T) {
-	cfg := Config{Addresses: ttPrefixes("198.18.0.1/30"), MTU: 1500, Routes: netset.PrefixesOf(ttPrefixes("0.0.0.0/0")...).Difference(netset.PrefixesOf(ttPrefixes("10.0.0.0/8")...)).Prefixes()}
+	cfg := netconf.Config{Addresses: ttPrefixes("198.18.0.1/30"), MTU: 1500, Routes: netset.PrefixesOf(ttPrefixes("0.0.0.0/0")...).Difference(netset.PrefixesOf(ttPrefixes("10.0.0.0/8")...)).Prefixes()}
 	err := netlink.InNewNetns(func() {
 		if err := netlink.AddVeth("tt0", "tt1"); err != nil {
 			t.Errorf("AddVeth: %v", err)
 			return
 		}
-		if _, err := configure(t.Context(), tools{}, "tt0", cfg, defaultRun); err != nil {
+		if _, err := netconf.Configure(t.Context(), "tt0", cfg); err != nil {
 			t.Errorf("configure = %v", err)
 			return
 		}
@@ -89,7 +91,7 @@ func TestCleanReturnsErrDeniedWhenThePromptIsDeclined(t *testing.T) {
 
 // ttCleanHelper makes the process look unprivileged and has ttLaunch run a helper in this process that answers a clean request with what unconfigure returns.
 // The helper's peer must be root, as Clean checks, so the test is skipped for any other user.
-func ttCleanHelper(t *testing.T, unconfigure func(Config, int) error) {
+func ttCleanHelper(t *testing.T, unconfigure func(netconf.Config, int) error) {
 	t.Helper()
 	if os.Geteuid() != 0 {
 		t.Skip("needs root: Clean takes no reply of a helper that is not")
@@ -115,11 +117,11 @@ func ttCleanHelper(t *testing.T, unconfigure func(Config, int) error) {
 
 func TestCleanAsksTheHelperToUnconfigureTheConfigOfNoInterface(t *testing.T) {
 	type call struct {
-		cfg   Config
+		cfg   netconf.Config
 		index int
 	}
 	var calls []call
-	ttCleanHelper(t, func(cfg Config, index int) error {
+	ttCleanHelper(t, func(cfg netconf.Config, index int) error {
 		calls = append(calls, call{cfg, index})
 		return nil
 	})
@@ -132,7 +134,7 @@ func TestCleanAsksTheHelperToUnconfigureTheConfigOfNoInterface(t *testing.T) {
 	}
 }
 
-func ttSameConfig(a, b Config) bool {
+func ttSameConfig(a, b netconf.Config) bool {
 	var ab, bb []byte
 	ab, _ = frame.Append(ab, a)
 	bb, _ = frame.Append(bb, b)
@@ -140,8 +142,44 @@ func ttSameConfig(a, b Config) bool {
 }
 
 func TestCleanReturnsWhatTheHelperFailedWith(t *testing.T) {
-	ttCleanHelper(t, func(Config, int) error { return errors.New("delete rule: boom") })
+	ttCleanHelper(t, func(netconf.Config, int) error { return errors.New("delete rule: boom") })
 	if err := CleanElevated(t.Context(), ttDefaultConfig(), ttStart); err == nil || !strings.Contains(err.Error(), "delete rule: boom") {
 		t.Errorf("Clean = %v, want the error its helper failed to unconfigure with", err)
+	}
+}
+
+// ttCheckRules checks which rules of cfg are there: the shared ones if wantShared, the TUN's own if wantOwn.
+func ttCheckRules(t *testing.T, when string, cfg netconf.Config, wantShared, wantOwn bool) {
+	t.Helper()
+	shared, own, err := netconf.RulesOf(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range shared {
+		if ttRulePresent(t, r) != wantShared {
+			t.Errorf("%s: shared rule %+v present = %v, want %v", when, r, !wantShared, wantShared)
+		}
+	}
+	for _, r := range own {
+		if ttRulePresent(t, r) != wantOwn {
+			t.Errorf("%s: rule %+v present = %v, want %v", when, r, !wantOwn, wantOwn)
+		}
+	}
+}
+
+// ttRulePresent reports whether r is there, by adding it: the kernel refuses a rule it holds already.
+func ttRulePresent(t *testing.T, r netlink.Rule) bool {
+	t.Helper()
+	switch err := netlink.AddRule(r); {
+	case err == nil:
+		if err := netlink.DeleteRule(r); err != nil {
+			t.Errorf("DeleteRule(%+v): %v", r, err)
+		}
+		return false
+	case errors.Is(err, unix.EEXIST):
+		return true
+	default:
+		t.Errorf("AddRule(%+v): %v", r, err)
+		return false
 	}
 }

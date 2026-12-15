@@ -1,4 +1,4 @@
-package engine
+package netconf
 
 import (
 	"fmt"
@@ -16,9 +16,9 @@ var runNetsh = func(args ...string) error {
 	return nil
 }
 
-// allowPeers puts the firewall rule of peerRuleArgs for the TUN name and addresses in place of any rule of its name, which a run killed before closing its TUN may have left.
-func allowPeers(name string, addresses []netip.Prefix) error {
-	removePeers(name)
+// AllowPeers puts the firewall rule of peerRuleArgs for the TUN name and addresses in place of any rule of its name, which a run killed before closing its TUN may have left.
+func AllowPeers(name string, addresses []netip.Prefix) error {
+	RemovePeers(name)
 	args := peerRuleArgs(name, addresses)
 	if args == nil {
 		return nil
@@ -26,7 +26,7 @@ func allowPeers(name string, addresses []netip.Prefix) error {
 	return runNetsh(args...)
 }
 
-// removePeers deletes the firewall rule of the TUN name; that there is none is no error.
-func removePeers(name string) {
+// RemovePeers deletes the firewall rule of the TUN name; that there is none is no error.
+func RemovePeers(name string) {
 	runNetsh("advfirewall", "firewall", "delete", "rule", "name="+peerRuleName(name))
 }

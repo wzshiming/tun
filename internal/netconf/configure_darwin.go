@@ -1,4 +1,4 @@
-package engine
+package netconf
 
 import (
 	"bytes"
@@ -14,12 +14,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wzshiming/netflow/defaultroute/routesock"
 	"golang.org/x/net/route"
-
-	"github.com/wzshiming/tun/internal/peer"
 	"golang.org/x/sys/unix"
 
-	"github.com/wzshiming/netflow/defaultroute/routesock"
+	"github.com/wzshiming/tun/internal/peer"
 )
 
 func defaultTools() tools {
@@ -220,12 +219,12 @@ func peerSubnet(a4 netip.Prefix) (netip.Prefix, bool) {
 }
 
 // liveOpsOf returns the commands, carried out with run, that change the configuration of the TUN name opened as base.
-func liveOpsOf(t tools, name string, _ int, base Config, run runFunc) liveOps {
-	return liveOps{
-		setMTU: func(ctx context.Context, mtu int, _ Config) error {
+func liveOpsOf(t tools, name string, _ int, base Config, run runFunc) Ops {
+	return Ops{
+		SetMTU: func(ctx context.Context, mtu int, _ Config) error {
 			return run(ctx, []string{t.ifconfig, name, "mtu", strconv.Itoa(mtu)})
 		},
-		address: func(ctx context.Context, add bool, p netip.Prefix, _ Config) error {
+		Address: func(ctx context.Context, add bool, p netip.Prefix, _ Config) error {
 			subnet, routed := peerSubnet(p)
 			switch {
 			case add && p.Addr().Is4():
@@ -244,11 +243,11 @@ func liveOpsOf(t tools, name string, _ int, base Config, run runFunc) liveOps {
 			}
 			return run(ctx, []string{t.ifconfig, name, "inet6", p.Addr().String(), "-alias"})
 		},
-		route: func(ctx context.Context, add bool, p netip.Prefix) error {
+		Route: func(ctx context.Context, add bool, p netip.Prefix) error {
 			return run(ctx, routeArgv(t, name, base, add, p))
 		},
 		// The first IPv4 address needs the scoped default that configure ensures after the IPv4 steps.
-		after: func(ctx context.Context, from, to Config) string {
+		After: func(ctx context.Context, from, to Config) string {
 			if f4, _ := addresses(from); f4.IsValid() {
 				return ""
 			}

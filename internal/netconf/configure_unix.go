@@ -1,6 +1,6 @@
 //go:build darwin || linux
 
-package engine
+package netconf
 
 import (
 	"context"
@@ -70,4 +70,26 @@ func configure(ctx context.Context, t tools, name string, cfg Config, run runFun
 		skipV6 = true
 	}
 	return warnings, nil
+}
+
+// Configure configures the TUN name, which is up already, as cfg describes, and returns the warnings of the IPv6 steps that failed beside IPv4.
+func Configure(ctx context.Context, name string, cfg Config) (warnings []string, err error) {
+	return configure(ctx, defaultTools(), name, cfg, runCommand)
+}
+
+// Follow keeps what the configuration of the TUN name relies on of the system's routes in place as the network changes, until stop is called;
+// hasV4 reports whether the TUN holds an IPv4 address then.
+func Follow(name string, hasV4 func() bool) (stop func()) {
+	return follow(defaultTools(), name, hasV4, runCommand)
+}
+
+// LocalOps returns the steps that change the configuration of the TUN name, of interface index, opened as base.
+func LocalOps(name string, index int, base Config) Ops {
+	return liveOpsOf(defaultTools(), name, index, base, runCommand)
+}
+
+// Unconfigure undoes what the TUN of cfg, of interface index, would leave behind once it is gone, which leaves alone what another TUN uses;
+// index 0 names no interface, for what a TUN that is gone left.
+func Unconfigure(cfg Config, index int) error {
+	return unconfigure(cfg, index)
 }

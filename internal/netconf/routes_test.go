@@ -1,4 +1,4 @@
-package engine
+package netconf
 
 import (
 	"net/netip"
@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/wzshiming/netflow/netset"
+
 	"github.com/wzshiming/tun/internal/unrouted"
 )
 

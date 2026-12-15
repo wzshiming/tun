@@ -7,10 +7,12 @@ import (
 
 	"golang.org/x/sys/unix"
 	wgtun "golang.zx2c4.com/wireguard/tun"
+
+	"github.com/wzshiming/tun/internal/netconf"
 )
 
 // createTUNName lets the kernel pick a free index for the name.
-func createTUNName(cfg Config) string { return linuxName(cfg) }
+func createTUNName(cfg netconf.Config) string { return netconf.LinuxName(cfg) }
 
 // maxTUNQueues bounds the queues createPlatformTUN gives a TUN.
 const maxTUNQueues = 8

@@ -9,10 +9,11 @@ import (
 	"github.com/wzshiming/netflow/netset"
 
 	"github.com/wzshiming/tun/internal/frame"
+	"github.com/wzshiming/tun/internal/netconf"
 )
 
-func ttDefaultConfig() Config {
-	return Config{
+func ttDefaultConfig() netconf.Config {
+	return netconf.Config{
 		Addresses: ttPrefixes("198.18.0.1/30", "fd00:6a77:7761::1/64"),
 		MTU:       1500,
 		Routes:    ttRoutes(ttPrefixes("198.18.0.1/30", "fd00:6a77:7761::1/64")),
@@ -35,15 +36,6 @@ func ttPrefixes(s ...string) []netip.Prefix {
 	return prefixes
 }
 
-func TestNameDefaultsToTun(t *testing.T) {
-	if got := (Config{}).name(); got != "tun" {
-		t.Errorf("Config{}.name() = %q, want tun", got)
-	}
-	if got := (Config{Name: "wg"}).name(); got != "wg" {
-		t.Errorf("Config{Name: wg}.name() = %q, want wg", got)
-	}
-}
-
 func TestRequestCarriesTheConfig(t *testing.T) {
 	cfg := ttDefaultConfig()
 	cfg.Name = "tt0"
@@ -55,7 +47,7 @@ func TestRequestCarriesTheConfig(t *testing.T) {
 	if got, want := buf.String()[4:], `{"name":"tt0","addresses":["198.18.0.1/30","fd00:6a77:7761::1/64"],"mtu":1500,"routes":["0.0.0.0/1","128.0.0.0/1","2000::/3"]}`; got != want {
 		t.Errorf("request frame %s, want %s", got, want)
 	}
-	var got Config
+	var got netconf.Config
 	if err := frame.Read(&buf, &got); err != nil {
 		t.Fatal(err)
 	}

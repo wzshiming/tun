@@ -13,9 +13,10 @@ import (
 	"time"
 
 	"github.com/wzshiming/elevate"
+	"github.com/wzshiming/netflow/defaultroute/netlink"
 	"github.com/wzshiming/netflow/netset"
 
-	"github.com/wzshiming/netflow/defaultroute/netlink"
+	"github.com/wzshiming/tun/internal/netconf"
 	"github.com/wzshiming/tun/internal/privileged"
 )
 
@@ -65,7 +66,7 @@ func helperChild(t *testing.T) {
 		return proc, nil
 	}
 
-	cfg := Config{Addresses: ttPrefixes("198.18.0.1/30"), MTU: 1500, Routes: netset.PrefixesOf(ttPrefixes("0.0.0.0/0")...).Difference(netset.PrefixesOf(ttPrefixes("10.0.0.0/8")...)).Prefixes()}
+	cfg := netconf.Config{Addresses: ttPrefixes("198.18.0.1/30"), MTU: 1500, Routes: netset.PrefixesOf(ttPrefixes("0.0.0.0/0")...).Difference(netset.PrefixesOf(ttPrefixes("10.0.0.0/8")...)).Prefixes()}
 	dev, err := OpenElevated(t.Context(), cfg, ttStart)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -89,7 +90,7 @@ func helperChild(t *testing.T) {
 	if !via("8.8.8.8") || via("10.1.1.1") {
 		t.Fatalf("before Reconfigure: 8.8.8.8 via the TUN %v, 10.1.1.1 %v; want true, false", via("8.8.8.8"), via("10.1.1.1"))
 	}
-	to := Config{Addresses: ttPrefixes("198.18.0.5/30"), MTU: 1400, Routes: ttPrefixes("10.1.0.0/16")}
+	to := netconf.Config{Addresses: ttPrefixes("198.18.0.5/30"), MTU: 1400, Routes: ttPrefixes("10.1.0.0/16")}
 	if w, err := dev.Reconfigure(t.Context(), to); err != nil || len(w) != 0 {
 		t.Fatalf("Reconfigure = %q, %v", w, err)
 	}
@@ -111,9 +112,13 @@ func helperChild(t *testing.T) {
 	// The rule from the old address went with it.
 	old := cfg
 	old.Routes = nil
-	for _, rule := range policyRules(old) {
-		if r, _ := parseRule(rule.argv); !rule.shared && ttRulePresent(t, r) {
-			t.Errorf("rule %q of the old address still there", rule.argv)
+	_, own, err := netconf.RulesOf(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range own {
+		if ttRulePresent(t, r) {
+			t.Errorf("rule %+v of the old address still there", r)
 		}
 	}
 	cfg = to

@@ -5,10 +5,12 @@ import (
 	"os"
 
 	wgtun "golang.zx2c4.com/wireguard/tun"
+
+	"github.com/wzshiming/tun/internal/netconf"
 )
 
 // createTUNName lets the kernel pick a free utun unit; cfg.Name has no say on macOS.
-func createTUNName(Config) string { return "utun" }
+func createTUNName(netconf.Config) string { return "utun" }
 
 func createPlatformTUN(name string, mtu int) (wgtun.Device, error) { return wgtun.CreateTUN(name, mtu) }
 

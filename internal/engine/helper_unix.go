@@ -5,13 +5,15 @@ package engine
 import (
 	"errors"
 	"fmt"
-	wgtun "golang.zx2c4.com/wireguard/tun"
 	"io"
 	"net"
 	"os"
 	"time"
 
+	wgtun "golang.zx2c4.com/wireguard/tun"
+
 	"github.com/wzshiming/tun/internal/frame"
+	"github.com/wzshiming/tun/internal/netconf"
 	"github.com/wzshiming/tun/internal/privileged"
 )
 
@@ -97,13 +99,13 @@ func serveReconfigure(conn net.Conn, dev *Device) int {
 }
 
 // cleanRequested removes what the TUN of the Config conn requests left behind, replies with the outcome and returns the helper's exit code.
-func cleanRequested(conn net.Conn, unconfigure func(Config, int) error) int {
-	var cfg Config
+func cleanRequested(conn net.Conn, unconfigure func(netconf.Config, int) error) int {
+	var cfg netconf.Config
 	if err := frame.Read(conn, &cfg); err != nil {
 		fmt.Fprintln(os.Stderr, "tun-helper: read request:", err)
 		return 1
 	}
-	err := Validate(cfg)
+	err := netconf.Validate(cfg)
 	if err == nil {
 		// No interface has index 0, so every TUN still up keeps its rules.
 		err = unconfigure(cfg, 0)

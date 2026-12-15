@@ -8,16 +8,17 @@ import (
 	"os"
 	"runtime"
 
+	"github.com/wzshiming/tun/internal/netconf"
 	"github.com/wzshiming/tun/internal/privileged"
 )
 
 // Open returns ErrUnsupported: TUN devices need macOS, Linux or Windows.
-func Open(ctx context.Context, cfg Config) (*Device, error) {
+func Open(ctx context.Context, cfg netconf.Config) (*Device, error) {
 	return nil, ErrUnsupported
 }
 
 // OpenElevated returns ErrUnsupported: TUN devices need macOS, Linux or Windows.
-func OpenElevated(ctx context.Context, cfg Config, _ privileged.Start) (*Device, error) {
+func OpenElevated(ctx context.Context, cfg netconf.Config, _ privileged.Start) (*Device, error) {
 	return nil, ErrUnsupported
 }
 

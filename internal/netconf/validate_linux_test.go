@@ -1,4 +1,4 @@
-package engine
+package netconf
 
 import "testing"
 
@@ -17,8 +17,8 @@ func TestValidateNameLinux(t *testing.T) {
 
 func TestLinuxNameAppendsIndexVerb(t *testing.T) {
 	for name, want := range map[string]string{"": "tun%d", "wg": "wg%d", "wg%d": "wg%d", "a%db": "a%db"} {
-		if got := linuxName(Config{Name: name}); got != want {
-			t.Errorf("linuxName(Name %q) = %q, want %q", name, got, want)
+		if got := LinuxName(Config{Name: name}); got != want {
+			t.Errorf("LinuxName(Name %q) = %q, want %q", name, got, want)
 		}
 	}
 }

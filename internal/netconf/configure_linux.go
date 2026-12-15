@@ -1,4 +1,4 @@
-package engine
+package netconf
 
 import (
 	"cmp"
@@ -11,9 +11,8 @@ import (
 	"strconv"
 	"strings"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/wzshiming/netflow/defaultroute/netlink"
+	"golang.org/x/sys/unix"
 )
 
 // The capture routes go to a table of their own, which rules send this host's own traffic and the traffic it forwards to; replies to the sockets bound to another interface, as bypass binds them, are never looked up there.
@@ -217,30 +216,30 @@ func defaultRun(_ context.Context, argv []string) error {
 }
 
 // liveOpsOf returns the steps, carried out with run, that change the configuration of the TUN name, of interface index, opened as base.
-func liveOpsOf(t tools, name string, index int, base Config, run runFunc) liveOps {
-	return liveOps{
-		setMTU: func(ctx context.Context, mtu int, _ Config) error {
+func liveOpsOf(t tools, name string, index int, base Config, run runFunc) Ops {
+	return Ops{
+		SetMTU: func(ctx context.Context, mtu int, _ Config) error {
 			return run(ctx, []string{"link", "set", "dev", name, "mtu", strconv.Itoa(mtu)})
 		},
-		address: func(ctx context.Context, add bool, p netip.Prefix, _ Config) error {
+		Address: func(ctx context.Context, add bool, p netip.Prefix, _ Config) error {
 			verb := "del"
 			if add {
 				verb = "add"
 			}
 			return run(ctx, []string{"addr", verb, p.String(), "dev", name})
 		},
-		route: func(ctx context.Context, add bool, p netip.Prefix) error {
+		Route: func(ctx context.Context, add bool, p netip.Prefix) error {
 			return run(ctx, routeArgv(t, name, base, add, p))
 		},
-		addRules: func(from, to Config) []liveStep {
-			var ss []liveStep
+		AddRules: func(from, to Config) []Step {
+			var ss []Step
 			for _, r := range rulesLess(policyRules(to), policyRules(from)) {
 				argv := slices.Concat([]string{r.argv[0], "rule", "add"}, r.argv[1:])
-				ss = append(ss, liveStep{what: strings.Join(argv, " "), v6: r.v6, do: func(ctx context.Context) error { return run(ctx, argv) }})
+				ss = append(ss, Step{What: strings.Join(argv, " "), V6: r.v6, Do: func(ctx context.Context) error { return run(ctx, argv) }})
 			}
 			return ss
 		},
-		dropRules: func(from, to Config) error {
+		DropRules: func(from, to Config) error {
 			return deleteRules(from, rulesLess(policyRules(from), policyRules(to)), index)
 		},
 	}
@@ -261,6 +260,23 @@ func follow(tools, string, func() bool, runFunc) (stop func()) { return func() {
 // The TUN itself may still be there, about to go, and a rule that is not there is no failure.
 func unconfigure(cfg Config, index int) error {
 	return deleteRules(cfg, policyRules(cfg), index)
+}
+
+// RulesOf returns the policy rules of cfg as netlink takes them: shared, those every TUN of the family adds alike, and own, those of the TUN's addresses.
+// The tests of what removes them check them with it.
+func RulesOf(cfg Config) (shared, own []netlink.Rule, err error) {
+	for _, rule := range policyRules(cfg) {
+		r, err := parseRule(rule.argv)
+		if err != nil {
+			return nil, nil, err
+		}
+		if rule.shared {
+			shared = append(shared, r)
+		} else {
+			own = append(own, r)
+		}
+	}
+	return shared, own, nil
 }
 
 // deleteRules deletes rules, of policyRules(cfg), as unconfigure does.
