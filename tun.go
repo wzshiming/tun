@@ -288,8 +288,12 @@ type Options struct {
 	// SniffTimeout is how long a flow whose rule depends on its protocol or its domain waits for its client to send what tells them, see rule.Parse; 0 means 300ms.
 	// A protocol whose server speaks first, such as SMTP, waits that long before it is served.
 	SniffTimeout time.Duration
+	// Matcher, if not nil, decides the TCP and UDP flows in place of Rules and Sets, which are then to be empty: Serve calls it for each flow, so that the rules can change while it serves, as a program that takes them from its own configuration has them do.
+	// It returns the rules of the moment, which rule.NewMatcher makes of rules rule.Check accepts, or nil to hand every flow to the handler; Direct, SniffTimeout and the actions of the rules are as for Rules.
+	// It must be safe for concurrent use; an atomic.Pointer[rule.Matcher] whose Load it is serves. Decide, Explain and RuleRoutes know only Rules: a program that changes the rules routes the TUN by them itself.
+	Matcher func() *rule.Matcher
 	// Direct serves the flows the Rules let through, relaying them to their destination; it has to keep the conns it opens off the TUN.
-	// nil relays them with the Dialer and ListenConfig of package bypass for the *Device of Open, which follow its Routes; a device that Open did not return, with Rules, needs one.
+	// nil relays them with the Dialer and ListenConfig of package bypass for the *Device of Open, which follow its Routes; a device that Open did not return, with Rules or a Matcher, needs one.
 	Direct netflow.Handler
 	// Logger reports what Serve does to a flow on its own, a TCP flow it rejects as left unanswered or a session it ends for one more, and what fails;
 	// a *log.Logger is one, and nil, a nil *log.Logger included, logs with log.Default, as netflow's do.
@@ -308,7 +312,11 @@ func Serve(ctx context.Context, d wgtun.Device, handler netflow.Handler, opts Op
 	if opts.Stack == StackMixed && opts.Addresses == nil && isDevice {
 		opts.Addresses = dev.Config().Addresses
 	}
-	if len(opts.Rules) != 0 {
+	if len(opts.Rules) != 0 || opts.Matcher != nil {
+		if opts.Matcher != nil && (len(opts.Rules) != 0 || len(opts.Sets) != 0) {
+			d.Close()
+			return errors.New("tun: Options.Matcher decides in place of Options.Rules and Options.Sets, which are to be empty with it")
+		}
 		direct := opts.Direct
 		if direct == nil {
 			if !isDevice {
@@ -317,12 +325,16 @@ func Serve(ctx context.Context, d wgtun.Device, handler netflow.Handler, opts Op
 			}
 			direct = directHandler(dev.Routes)
 		}
-		if err := rule.Check(opts.Rules, opts.Sets); err != nil {
-			d.Close()
-			return fmt.Errorf("tun: %w", err)
+		matcher := opts.Matcher
+		if matcher == nil {
+			if err := rule.Check(opts.Rules, opts.Sets); err != nil {
+				d.Close()
+				return fmt.Errorf("tun: %w", err)
+			}
+			m := rule.NewMatcher(opts.Rules, opts.Sets)
+			matcher = func() *rule.Matcher { return m }
 		}
-		m := rule.NewMatcher(opts.Rules, opts.Sets)
-		handler = &rule.Handler{Matcher: func() *rule.Matcher { return m }, Capture: handler, Pass: direct, SniffTimeout: opts.SniffTimeout}
+		handler = &rule.Handler{Matcher: matcher, Capture: handler, Pass: direct, SniffTimeout: opts.SniffTimeout}
 	}
 	return stack.Serve(ctx, d, handler, stack.Options{
 		MTU: opts.MTU, AnswerTimeout: opts.AnswerTimeout, KeepAliveIdle: opts.KeepAliveIdle, KeepAliveInterval: opts.KeepAliveInterval,
