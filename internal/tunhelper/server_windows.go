@@ -21,8 +21,8 @@ import (
 const HelperUsage = "usage: tun-helper <where to connect>"
 
 // Helper runs the helper that Open launches elevated, with args, its arguments past HelperCommand, which it connects back with dial, and returns its exit code.
-// Unless it runs elevated it fails before connecting.
-func Helper(args []string, dial privileged.Dial) int {
+// Unless it runs elevated it fails before connecting. Once ctx ends it closes its connection, as the parent does to stop it, and so closes the TUN and exits 0.
+func Helper(ctx context.Context, args []string, dial privileged.Dial) int {
 	if !privileged.IsElevated() {
 		fmt.Fprintln(os.Stderr, "tun-helper: must run elevated")
 		return 2
@@ -41,14 +41,15 @@ func Helper(args []string, dial privileged.Dial) int {
 		fmt.Fprintln(os.Stderr, HelperUsage)
 		return 2
 	}
-	return serveHelper(conn, openLocal)
+	return serveHelper(ctx, conn, openLocal)
 }
 
 // serveHelper is the tun-helper side of openViaRelay: it opens the requested TUN with open and relays its packets over conn until either ends.
-func serveHelper(conn net.Conn, open func(context.Context, netconf.Config) (*device.Device, error)) int {
+func serveHelper(ctx context.Context, conn net.Conn, open func(context.Context, netconf.Config) (*device.Device, error)) int {
 	defer conn.Close()
+	defer context.AfterFunc(ctx, func() { conn.Close() })()
 	conn.SetDeadline(time.Now().Add(helperDeadline))
-	dev := openRequested(conn, open)
+	dev := openRequested(ctx, conn, open)
 	if dev == nil {
 		return 1
 	}

@@ -3,6 +3,7 @@
 package tunhelper
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -25,8 +26,8 @@ const helperClean = "clean"
 const HelperUsage = "usage: tun-helper <where to connect> [" + helperClean + "]"
 
 // Helper runs the helper that Open and Clean launch as root, with args, its arguments past HelperCommand, which it connects back with dial, and returns its exit code.
-// Unless it runs as root it fails before connecting.
-func Helper(args []string, dial privileged.Dial) int {
+// Unless it runs as root it fails before connecting. Once ctx ends it closes its connection, as the parent does to stop it, and so closes the TUN and exits 0.
+func Helper(ctx context.Context, args []string, dial privileged.Dial) int {
 	if !privileged.IsElevated() {
 		fmt.Fprintln(os.Stderr, "tun-helper: must run as root")
 		return 2
@@ -41,6 +42,7 @@ func Helper(args []string, dial privileged.Dial) int {
 		return 1
 	}
 	defer c.Close()
+	defer context.AfterFunc(ctx, func() { c.Close() })()
 	clean := len(args) == 1 && args[0] == helperClean
 	if len(args) != 0 && !clean {
 		fmt.Fprintln(os.Stderr, HelperUsage)
@@ -57,7 +59,7 @@ func Helper(args []string, dial privileged.Dial) int {
 	if clean {
 		return cleanRequested(conn, unconfigure)
 	}
-	dev := openRequested(conn, openLocal)
+	dev := openRequested(ctx, conn, openLocal)
 	if dev == nil {
 		return 1
 	}
@@ -78,15 +80,15 @@ func Helper(args []string, dial privileged.Dial) int {
 		for range dev.Events() {
 		}
 	}()
-	return serveReconfigure(conn, dev)
+	return serveReconfigure(ctx, conn, dev)
 }
 
-// serveReconfigure answers the reconfigureRequests of conn on dev until the parent closes it, and returns the helper's exit code.
-func serveReconfigure(conn net.Conn, dev *device.Device) int {
+// serveReconfigure answers the reconfigureRequests of conn on dev until the parent closes it, or ctx ends, which closes it too, and returns the helper's exit code.
+func serveReconfigure(ctx context.Context, conn net.Conn, dev *device.Device) int {
 	for {
 		var req reconfigureRequest
 		if err := readFrame(conn, &req); err != nil {
-			if errors.Is(err, io.EOF) {
+			if errors.Is(err, io.EOF) || ctx.Err() != nil {
 				return 0
 			}
 			fmt.Fprintln(os.Stderr, "tun-helper: read request:", err)

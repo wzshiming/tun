@@ -62,7 +62,11 @@ type settings struct {
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == elevated.Command {
-		os.Exit(elevated.Helper(os.Args[2:]))
+		// A signal stops the helper as its parent closing the device does, removing the configuration of the TUN.
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+		code := elevated.Helper(ctx, os.Args[2:])
+		stop()
+		os.Exit(code)
 	}
 
 	s := settings{tun: tun.DefaultConfig()}

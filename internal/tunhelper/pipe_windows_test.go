@@ -118,7 +118,7 @@ func ttRelayLaunch(open func(context.Context, netconf.Config) (*device.Device, e
 				proc.err = ttExit(1)
 				return
 			}
-			proc.err = ttExit(serveHelper(conn, open))
+			proc.err = ttExit(serveHelper(context.Background(), conn, open))
 		}()
 		return proc, nil
 	}
@@ -435,7 +435,7 @@ func TestServeHelperRejectsInvalidRequest(t *testing.T) {
 		return nil, errors.New("tt")
 	}
 	code := make(chan int, 1)
-	go func() { code <- serveHelper(b, open) }()
+	go func() { code <- serveHelper(t.Context(), b, open) }()
 	writeFrame(a, netconf.Config{MTU: 1})
 	var rep reply
 	if err := readFrame(a, &rep); err != nil || rep.Error == "" {

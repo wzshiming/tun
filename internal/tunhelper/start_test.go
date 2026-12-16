@@ -28,7 +28,7 @@ var ttStart = ttStartExe("")
 
 // ttHelper runs Helper as package tun/elevated does, on its arguments past HelperCommand.
 func ttHelper(args []string) int {
-	return Helper(args, launch.Dial)
+	return Helper(context.Background(), args, launch.Dial)
 }
 
 // ttProc is a fake elevate.Proc whose Wait returns err once done is closed.

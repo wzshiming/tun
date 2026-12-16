@@ -34,8 +34,8 @@ type reply struct {
 	Error string        `json:"error,omitempty"`
 }
 
-// openRequested opens the TUN conn requests, or replies with the error and returns nil.
-func openRequested(conn net.Conn, open func(context.Context, netconf.Config) (*device.Device, error)) *device.Device {
+// openRequested opens the TUN conn requests, within ctx, or replies with the error and returns nil.
+func openRequested(ctx context.Context, conn net.Conn, open func(context.Context, netconf.Config) (*device.Device, error)) *device.Device {
 	var cfg netconf.Config
 	if err := readFrame(conn, &cfg); err != nil {
 		fmt.Fprintln(os.Stderr, "tun-helper: read request:", err)
@@ -44,7 +44,7 @@ func openRequested(conn net.Conn, open func(context.Context, netconf.Config) (*d
 	var dev *device.Device
 	err := netconf.Validate(cfg)
 	if err == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		dev, err = open(ctx, cfg)
 		cancel()
 	}

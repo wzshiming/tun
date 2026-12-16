@@ -20,7 +20,7 @@ func TestErrDeniedIsElevateErrDenied(t *testing.T) {
 
 func TestHelperRefusesArgumentsThatAreNotWhereToConnect(t *testing.T) {
 	for _, args := range [][]string{nil, {"rel"}, {"clean", "/a"}} {
-		if got := Helper(args); got != 2 {
+		if got := Helper(t.Context(), args); got != 2 {
 			t.Errorf("Helper(%q) = %d, want 2", args, got)
 		}
 	}

@@ -5,8 +5,13 @@
 // A program that uses it dispatches the helper first thing in main:
 //
 //	if len(os.Args) > 1 && os.Args[1] == elevated.Command {
-//		os.Exit(elevated.Helper(os.Args[2:]))
+//		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+//		defer stop()
+//		os.Exit(elevated.Helper(ctx, os.Args[2:]))
 //	}
+//
+// Helper takes its ctx as the Helper of github.com/wzshiming/tproxy/elevated does, so that a program dispatching both
+// ends them alike.
 package elevated
 
 import (
@@ -21,7 +26,7 @@ import (
 	"github.com/wzshiming/tun/internal/tunhelper"
 )
 
-// Command is the subcommand Open and Clean run the helper as; the program must dispatch os.Args[1] == Command to Helper(os.Args[2:]).
+// Command is the subcommand Open and Clean run the helper as; the program must dispatch os.Args[1] == Command to Helper(ctx, os.Args[2:]).
 const Command = launch.Command
 
 // ErrDenied reports that the user declined the administrator prompt; it is elevate.ErrDenied.
@@ -49,6 +54,8 @@ func start(launcher elevate.Launcher) privileged.Start {
 }
 
 // Helper runs the helper that Open and Clean launch as Command, with args, its arguments past Command, and returns its exit code.
-func Helper(args []string) int {
-	return tunhelper.Helper(args, launch.Dial)
+// It serves until the Device of Open is closed, its process dies or ctx ends, and then closes the TUN and removes its configuration, exiting 0;
+// a signal ends it so only through ctx, as signal.NotifyContext makes one, since one that kills the process leaves the configuration behind.
+func Helper(ctx context.Context, args []string) int {
+	return tunhelper.Helper(ctx, args, launch.Dial)
 }
