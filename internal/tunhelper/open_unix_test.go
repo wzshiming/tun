@@ -93,7 +93,7 @@ func TestHelperReconfigureHasTheHelperReconfigureItsTUN(t *testing.T) {
 	cfg := ttLiveConfig("10.0.0.1/24", "1.0.0.0/8")
 	helper := ttLiveDevice(ttNopDev{}, cfg, nil, o)
 	code := make(chan int, 1)
-	go func() { code <- serveReconfigure(b, helper) }()
+	go func() { code <- serveReconfigure(t.Context(), b, helper) }()
 
 	hc := &helperControl{conn: a}
 	h, _, err := hc.reconfigure(t.Context(), netconf.Held{}, ttLiveConfig("10.0.0.1/24", "9.0.0.0/8"))
@@ -108,6 +108,25 @@ func TestHelperReconfigureHasTheHelperReconfigureItsTUN(t *testing.T) {
 	a.Close()
 	if c := <-code; c != 0 {
 		t.Errorf("serveReconfigure = %d once the parent closed, want 0", c)
+	}
+}
+
+func TestServeReconfigureExitsZeroOnceItsContextEnds(t *testing.T) {
+	a, b := net.Pipe()
+	defer a.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	// As Helper does: the end of ctx closes the conn, which the read waits on.
+	defer context.AfterFunc(ctx, func() { b.Close() })()
+	code := make(chan int, 1)
+	go func() { code <- serveReconfigure(ctx, b, nil) }()
+	cancel()
+	select {
+	case c := <-code:
+		if c != 0 {
+			t.Errorf("serveReconfigure = %d once its ctx ended, want 0", c)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("serveReconfigure did not return once its ctx ended")
 	}
 }
 

@@ -22,7 +22,7 @@ func Open(ctx context.Context, cfg netconf.Config, _ privileged.Start) (*device.
 const HelperUsage = "usage: tun-helper <where to connect>"
 
 // Helper reports that tun-helper is unsupported here and returns 2.
-func Helper(args []string, dial privileged.Dial) int {
+func Helper(ctx context.Context, args []string, dial privileged.Dial) int {
 	fmt.Fprintf(os.Stderr, "tun-helper: unsupported on %s\n", runtime.GOOS)
 	return 2
 }
