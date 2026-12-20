@@ -621,3 +621,44 @@ func ttLogRoutes(t *testing.T, when, phys string) (scoped string) {
 	logOutput(netstat+" -rn -f inet, its default lines", strings.Join(defaults, "\n"), err)
 	return scoped
 }
+
+// ttLocalConnect checks that a connection from the machine to a listener on ip, an address of the TUN, opens: what the
+// machine sends to its own address reaches its sockets, as the answer of a transparent proxy to a connection that left
+// from the address of the TUN does. Where the system sends it into the TUN, as macOS does, Serve writes it back.
+func ttLocalConnect(t *testing.T, ip string) {
+	t.Helper()
+	ln, err := net.Listen("tcp", net.JoinHostPort(ip, "0"))
+	if err != nil {
+		t.Errorf("listen on %s: %v", ip, err)
+		return
+	}
+	defer ln.Close()
+	accepted := make(chan error, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err == nil {
+			_, err = conn.Write([]byte("local"))
+			conn.Close()
+		}
+		accepted <- err
+	}()
+	conn, err := net.DialTimeout("tcp", ln.Addr().String(), 5*time.Second)
+	if err != nil {
+		t.Errorf("dial %s from the machine: %v", ln.Addr(), err)
+		return
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(5 * time.Second))
+	got, err := io.ReadAll(conn)
+	if err != nil || string(got) != "local" {
+		t.Errorf("read from %s = %q, %v; want local", ln.Addr(), got, err)
+	}
+	select {
+	case err := <-accepted:
+		if err != nil {
+			t.Errorf("accept on %s: %v", ln.Addr(), err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Errorf("the listener on %s accepted nothing", ln.Addr())
+	}
+}

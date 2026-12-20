@@ -3,10 +3,13 @@ package stack
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"os"
 	"sync"
 
 	wgtun "golang.zx2c4.com/wireguard/tun"
+	"gvisor.dev/gvisor/pkg/tcpip"
+	"gvisor.dev/gvisor/pkg/tcpip/checksum"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
@@ -21,13 +24,13 @@ const offset = 16
 // With queues, those of dev when it carries virtio-net headers, it reads the packets of each whole instead, as readVnet does;
 // a dev that reads one packet at a time is read ahead of the stack, as readAhead does.
 // The stack works on the packets of different flows in up to shards goroutines, as injector has it, which are done once it returns.
-func readPackets(dev wgtun.Device, queues []*os.File, ep *channel.Endpoint, shards int, sys *systemTCP, write func([][]byte) error, logf func(format string, args ...any)) error {
+func readPackets(dev wgtun.Device, queues []*os.File, ep *channel.Endpoint, shards int, sys *systemTCP, local func(netip.Addr) bool, write func([][]byte) error, logf func(format string, args ...any)) error {
 	in := newInjector(ep, shards)
 	defer in.close()
 	if len(queues) > 0 {
 		return readQueues(queues, in.inject, sys, logf)
 	}
-	h := &packetHandler{inject: in.inject, sys: sys, write: write, logf: logf}
+	h := &packetHandler{inject: in.inject, sys: sys, local: local, write: write, logf: logf}
 	if dev.BatchSize() == 1 {
 		return readAhead(dev, readAheadSlots, h)
 	}
@@ -106,10 +109,11 @@ func readAhead(dev wgtun.Device, slots int, h *packetHandler) error {
 	}
 }
 
-// packetHandler hands the packets read from the device to the stack, a batch at a time, but for those sys, unless nil, takes, which it writes back to the device with write.
+// packetHandler hands the packets read from the device to the stack, a batch at a time, but for those sys, unless nil, takes and those toTheMachine, which it writes back to the device with write.
 type packetHandler struct {
 	inject  func(packet []byte)
 	sys     *systemTCP
+	local   func(netip.Addr) bool
 	write   func([][]byte) error
 	logf    func(format string, args ...any)
 	failing bool
@@ -120,6 +124,11 @@ type packetHandler struct {
 // add takes the packet of size bytes at offset in buf, whose capacity is offset+65535 bytes, into the batch.
 func (h *packetHandler) add(buf []byte, size int) {
 	packet := buf[offset : offset+size]
+	if toTheMachine(packet, h.local) {
+		fillTransportChecksum(packet)
+		h.out = append(h.out, buf[:offset+size])
+		return
+	}
 	if h.sys != nil {
 		switch h.sys.route(packet, false) {
 		case toDevice:
@@ -132,12 +141,80 @@ func (h *packetHandler) add(buf []byte, size int) {
 	h.stack = append(h.stack, packet)
 }
 
+// toTheMachine reports whether packet goes to the machine itself: to an address local reports as the device's own,
+// unless local is nil, or from an address to that same address. macOS routes the address of a point-to-point interface
+// through the interface, so what the machine sends to the address of the TUN comes out of the TUN: a connection to a
+// socket bound there, the answer to one that left from there, or that of a transparent proxy, which pf gives the
+// source of the destination it redirected. Linux and Windows deliver it to the machine's own sockets. Written back to
+// the device, it reaches them on macOS too, so that it does on every system.
+func toTheMachine(packet []byte, local func(netip.Addr) bool) bool {
+	var src, dst netip.Addr
+	switch {
+	case len(packet) >= header.IPv4MinimumSize && packet[0]>>4 == 4:
+		src, dst = netip.AddrFrom4([4]byte(packet[12:16])), netip.AddrFrom4([4]byte(packet[16:20]))
+	case len(packet) >= header.IPv6MinimumSize && packet[0]>>4 == 6:
+		src, dst = netip.AddrFrom16([16]byte(packet[8:24])), netip.AddrFrom16([16]byte(packet[24:40]))
+	default:
+		return false
+	}
+	if local != nil {
+		return local(dst)
+	}
+	return src == dst
+}
+
+// fillTransportChecksum computes the TCP or UDP checksum of packet, an unfragmented IPv4 or IPv6 packet without
+// extension headers, in place. macOS leaves it out of an IPv6 packet to an address of its own, routed through lo0,
+// which checks no checksum; through the TUN, the kernel takes the packet written back for corrupted without it.
+func fillTransportChecksum(packet []byte) {
+	var proto tcpip.TransportProtocolNumber
+	var src, dst tcpip.Address
+	var payload []byte
+	switch packet[0] >> 4 {
+	case 4:
+		ip := header.IPv4(packet)
+		if !ip.IsValid(len(packet)) || ip.More() || ip.FragmentOffset() != 0 {
+			return
+		}
+		proto, src, dst, payload = ip.TransportProtocol(), ip.SourceAddress(), ip.DestinationAddress(), packet[ip.HeaderLength():ip.TotalLength()]
+	case 6:
+		ip := header.IPv6(packet)
+		if !ip.IsValid(len(packet)) {
+			return
+		}
+		proto, src, dst, payload = tcpip.TransportProtocolNumber(ip.NextHeader()), ip.SourceAddress(), ip.DestinationAddress(), ip.Payload()
+	default:
+		return
+	}
+	xsum := header.PseudoHeaderChecksum(proto, src, dst, uint16(len(payload)))
+	switch proto {
+	case header.TCPProtocolNumber:
+		if len(payload) < header.TCPMinimumSize {
+			return
+		}
+		t := header.TCP(payload)
+		t.SetChecksum(0)
+		t.SetChecksum(^checksum.Checksum(payload, xsum))
+	case header.UDPProtocolNumber:
+		if len(payload) < header.UDPMinimumSize {
+			return
+		}
+		u := header.UDP(payload)
+		u.SetChecksum(0)
+		if x := ^checksum.Checksum(payload, xsum); x != 0 {
+			u.SetChecksum(x)
+		} else {
+			u.SetChecksum(0xffff)
+		}
+	}
+}
+
 // flush writes the packets of the batch for the device, and injects those for the stack, their TCP segments merged.
 func (h *packetHandler) flush() {
 	if len(h.out) > 0 {
 		werr := h.write(h.out)
 		if werr != nil && !h.failing {
-			h.logf("failed to write %d packets of the system's TCP to the device, which are lost: %v", len(h.out), werr)
+			h.logf("failed to write %d packets back to the device, which are lost: %v", len(h.out), werr)
 		}
 		h.failing = werr != nil
 		clear(h.out)

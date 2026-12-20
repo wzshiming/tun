@@ -99,6 +99,8 @@ func TestE2EWindowsLocal(t *testing.T) {
 	rec := &ttDialRecorder{base: bypass.NewDialer(dev.Routes)}
 	rec.logDialErrorsOnFailure(t)
 	errCh := ttServeDev(ctx, dev, cfg, rec)
+	ttLocalConnect(t, "198.18.0.1")
+	ttLocalConnect(t, "fd00:6a77:7761::1")
 	if err := ttGet(t, "https://1.1.1.1/", 20*time.Second); err != nil {
 		t.Errorf("GET https://1.1.1.1/ through %s: %v", dev.Interface, err)
 	}

@@ -41,7 +41,9 @@ type Options struct {
 	LinkQueueLen      int
 	Stack             Stack
 	Addresses         []netip.Prefix
-	Logger            flowlog.Logger
+	// Local, if not nil, reports whether an address is one of the device's own: a packet read from the device to one is written back to it, see toTheMachine.
+	Local  func(netip.Addr) bool
+	Logger flowlog.Logger
 }
 
 // logf logs a line with o.Logger, or with log.Default if it is nil or a nil *log.Logger, as flowlog.OrDefault has it.
@@ -159,7 +161,7 @@ func Serve(ctx context.Context, dev wgtun.Device, handler netflow.Handler, opts 
 
 	readErr := make(chan error, 1)
 	var pumps sync.WaitGroup
-	pumps.Go(func() { readErr <- readPackets(dev, queues, ep, defaultShards(), sys, write, opts.logf) })
+	pumps.Go(func() { readErr <- readPackets(dev, queues, ep, defaultShards(), sys, opts.Local, write, opts.logf) })
 	pumps.Go(func() { writePackets(runCtx, dev, queues, ep, write, opts.logf) })
 	select {
 	case <-ctx.Done():
