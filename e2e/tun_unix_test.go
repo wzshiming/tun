@@ -238,6 +238,7 @@ func TestE2ERoot(t *testing.T) {
 	}
 	ttLocalConnect(t, "198.18.0.1")
 	ttLocalConnect(t, "fd00:6a77:7761::1")
+	ttBoundCapture(t, rec, phys, "1.1.1.1:443")
 	ttServedVia(t, rec)
 
 	ttTeardown(t, cancel, errCh, dev)

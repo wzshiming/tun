@@ -77,9 +77,11 @@ type policyRule struct {
 }
 
 // policyRules returns, for each family with an address, the rules that send what the TUN captures to its capture table:
-// lookups no route of main's narrower than a default decides, or with StrictRoutes every lookup, go there if they are a socket's without a source address yet,
-// one's whose source is the TUN's address, or of a packet this host forwards; any other, that of a socket bound to another interface's address included, stays with main.
-// An IPv6 rule from an address also takes a lookup without a source when the route found would give the socket that address, so it stands for the IPv4 rule from 0.0.0.0/32 too.
+// lookups no route of main's narrower than a default decides, or with StrictRoutes every lookup, go there whether this host
+// sends the packet, from any source address, or forwards it. A socket bound to the address of another interface goes there too,
+// as WebRTC binds one to each: from main it would leave through that interface past the TUN. A socket bound to an interface
+// itself, as package bypass binds one, finds no route of the TUN there, which leaves through the TUN's interface alone, and
+// goes on to main.
 func policyRules(cfg Config) []policyRule {
 	a4, a6 := addresses(cfg)
 	table, suppress, capture := strconv.Itoa(cfg.captureTable()), strconv.Itoa(cfg.suppressPriority()), strconv.Itoa(cfg.capturePriority())
@@ -98,9 +100,7 @@ func policyRules(cfg Config) []policyRule {
 		if !cfg.Linux.StrictRoutes {
 			add(true, "pref", suppress, "table", "main", "suppress_prefixlength", "0")
 		}
-		if !v6 {
-			add(true, "pref", capture, "from", "0.0.0.0/32", "table", table)
-		}
+		add(true, "pref", capture, "iif", "lo", "table", table)
 		add(false, "pref", capture, "from", netip.PrefixFrom(a.Addr(), a.Addr().BitLen()).String(), "table", table)
 		add(true, "pref", capture, "not", "iif", "lo", "table", table)
 	}

@@ -37,12 +37,13 @@ func ttCommandTable(a4, a6 netip.Prefix, v4, v6 []netip.Prefix, add func(isV6 bo
 	}
 	if a4.IsValid() {
 		add(false, "-4", "rule", "add", "pref", "32761", "table", "main", "suppress_prefixlength", "0")
-		add(false, "-4", "rule", "add", "pref", "32762", "from", "0.0.0.0/32", "table", "7632238")
+		add(false, "-4", "rule", "add", "pref", "32762", "iif", "lo", "table", "7632238")
 		add(false, "-4", "rule", "add", "pref", "32762", "from", a4.Addr().String()+"/32", "table", "7632238")
 		add(false, "-4", "rule", "add", "pref", "32762", "not", "iif", "lo", "table", "7632238")
 	}
 	if a6.IsValid() {
 		add(true, "-6", "rule", "add", "pref", "32761", "table", "main", "suppress_prefixlength", "0")
+		add(true, "-6", "rule", "add", "pref", "32762", "iif", "lo", "table", "7632238")
 		add(true, "-6", "rule", "add", "pref", "32762", "from", a6.Addr().String()+"/128", "table", "7632238")
 		add(true, "-6", "rule", "add", "pref", "32762", "not", "iif", "lo", "table", "7632238")
 	}
@@ -145,10 +146,11 @@ func TestParseRuleReadsEveryPolicyRule(t *testing.T) {
 	cfg := ttDefaultConfig()
 	want := []netlink.Rule{
 		{Priority: 32761, Table: unix.RT_TABLE_MAIN, SuppressPrefixlen: 0},
-		{Priority: 32762, Src: netip.MustParsePrefix("0.0.0.0/32"), Table: defaultTable, SuppressPrefixlen: -1},
+		{Priority: 32762, IIF: "lo", Table: defaultTable, SuppressPrefixlen: -1},
 		{Priority: 32762, Src: netip.MustParsePrefix("198.18.0.1/32"), Table: defaultTable, SuppressPrefixlen: -1},
 		{Priority: 32762, IIF: "lo", Invert: true, Table: defaultTable, SuppressPrefixlen: -1},
 		{IPv6: true, Priority: 32761, Table: unix.RT_TABLE_MAIN, SuppressPrefixlen: 0},
+		{IPv6: true, Priority: 32762, IIF: "lo", Table: defaultTable, SuppressPrefixlen: -1},
 		{IPv6: true, Priority: 32762, Src: netip.MustParsePrefix("fd00:6a77:7761::1/128"), Table: defaultTable, SuppressPrefixlen: -1},
 		{IPv6: true, Priority: 32762, IIF: "lo", Invert: true, Table: defaultTable, SuppressPrefixlen: -1},
 	}
@@ -159,7 +161,7 @@ func TestParseRuleReadsEveryPolicyRule(t *testing.T) {
 	for i, rule := range rules {
 		r, err := parseRule(rule.argv)
 		// Only the rule from the TUN's own address is its alone.
-		own := want[i].Src.IsValid() && !want[i].Src.Addr().IsUnspecified()
+		own := want[i].Src.IsValid()
 		if err != nil || r != want[i] || rule.v6 != want[i].IPv6 || rule.shared == own {
 			t.Errorf("parseRule(%q) = %+v, %v (shared %v); want %+v", rule.argv, r, err, rule.shared, want[i])
 		}
@@ -271,7 +273,7 @@ func TestPolicyRulesTakeTheTableAndRulePriorityOfTheConfig(t *testing.T) {
 	cfg.Linux.Table, cfg.Linux.RulePriority = 100, 1000
 	want := []netlink.Rule{
 		{Priority: 1000, Table: unix.RT_TABLE_MAIN, SuppressPrefixlen: 0},
-		{Priority: 1001, Src: netip.MustParsePrefix("0.0.0.0/32"), Table: 100, SuppressPrefixlen: -1},
+		{Priority: 1001, IIF: "lo", Table: 100, SuppressPrefixlen: -1},
 		{Priority: 1001, Src: netip.MustParsePrefix("198.18.0.1/32"), Table: 100, SuppressPrefixlen: -1},
 		{Priority: 1001, IIF: "lo", Invert: true, Table: 100, SuppressPrefixlen: -1},
 	}
@@ -368,7 +370,7 @@ func TestStrictRoutesTakeWhatANarrowerRouteOfMainWould(t *testing.T) {
 			}
 			for _, r := range []netlink.Rule{
 				{Priority: 32761, Table: unix.RT_TABLE_MAIN, SuppressPrefixlen: 0},
-				{Priority: 32762, Src: netip.MustParsePrefix("0.0.0.0/32"), Table: defaultTable, SuppressPrefixlen: -1},
+				{Priority: 32762, IIF: "lo", Table: defaultTable, SuppressPrefixlen: -1},
 			} {
 				if ttRulePresent(t, r) {
 					t.Errorf("StrictRoutes %t: rule %+v left after unconfigure", strict, r)

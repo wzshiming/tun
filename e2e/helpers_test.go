@@ -662,3 +662,34 @@ func ttLocalConnect(t *testing.T, ip string) {
 		t.Errorf("the listener on %s accepted nothing", ln.Addr())
 	}
 }
+
+// ttBoundCapture checks that a connection to address from a socket bound to an IPv4 address of phys, the interface of
+// the default route, goes through the TUN: Serve dials it for that address. A socket bound so, as WebRTC binds one to
+// each interface, would otherwise leave through phys past the TUN.
+func ttBoundCapture(t *testing.T, rec *ttDialRecorder, phys *net.Interface, address string) {
+	t.Helper()
+	var local netip.Addr
+	addrs, _ := phys.Addrs()
+	for _, a := range addrs {
+		if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr().Is4() && !p.Addr().IsLinkLocalUnicast() {
+			local = p.Addr()
+			break
+		}
+	}
+	if !local.IsValid() {
+		t.Errorf("%s holds no IPv4 address to bind", phys.Name)
+		return
+	}
+	dialer := net.Dialer{Timeout: 5 * time.Second, LocalAddr: &net.TCPAddr{IP: local.AsSlice()}}
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+		if conn, err := dialer.Dial("tcp4", address); err == nil {
+			conn.Close()
+		}
+		for _, d := range rec.dialsTo(address) {
+			if host, _, _ := net.SplitHostPort(d.client); host == local.String() {
+				return
+			}
+		}
+	}
+	t.Errorf("a connection to %s from a socket bound to %s of %s left past the TUN: dials %+v", address, local, phys.Name, rec.dialsTo(address))
+}

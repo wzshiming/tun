@@ -20,6 +20,10 @@ func family(v6 bool) winipcfg.AddressFamily {
 
 // SetInterface sets the family's MTU and metric 0, and turns off router discovery and duplicate address detection.
 // It mirrors configureInterface in golang.zx2c4.com/wireguard/windows/tunnel/addressconfig.go.
+// It also turns on the weak host model of the interface. Under the strong host model, a socket bound to the address of
+// another interface, as WebRTC binds one to each, may only leave through that interface, past the TUN. With weak host
+// send it takes the routes of the TUN like any socket, and with weak host receive the answer to that address, which
+// the TUN writes back, is taken in rather than dropped.
 func (c LUID) SetInterface(v6 bool, mtu int) error {
 	row, err := winipcfg.LUID(c).IPInterface(family(v6))
 	if err != nil {
@@ -32,6 +36,8 @@ func (c LUID) SetInterface(v6 bool, mtu int) error {
 	row.NLMTU = uint32(mtu)
 	row.UseAutomaticMetric = false
 	row.Metric = 0
+	row.WeakHostSend = true
+	row.WeakHostReceive = true
 	return row.Set()
 }
 

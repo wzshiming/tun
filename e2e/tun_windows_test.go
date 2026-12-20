@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/wzshiming/elevate"
+	"github.com/wzshiming/netflow/defaultroute"
 	"golang.org/x/sys/windows"
 	wgtun "golang.zx2c4.com/wireguard/tun"
 	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
@@ -62,6 +63,11 @@ func ttWinStop(t *testing.T, cancel context.CancelFunc, errCh <-chan error) {
 
 func TestE2EWindowsLocal(t *testing.T) {
 	ttWinGate(t)
+	// Read before Open, which takes the routes of the default.
+	phys, err := defaultroute.Interface("ip4")
+	if err != nil {
+		t.Fatalf("no IPv4 default route: %v", err)
+	}
 	cfg := ttConfig(ttWinBypass)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -105,6 +111,7 @@ func TestE2EWindowsLocal(t *testing.T) {
 		t.Errorf("GET https://1.1.1.1/ through %s: %v", dev.Interface, err)
 	}
 	rec.wantDial(t, "tcp", "1.1.1.1:443", "")
+	ttBoundCapture(t, rec, phys, "1.1.1.1:443")
 	ttServedVia(t, rec)
 
 	ttWinStop(t, cancel, errCh)
