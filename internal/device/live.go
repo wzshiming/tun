@@ -3,6 +3,7 @@ package device
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 
@@ -48,6 +49,19 @@ func (d *Device) Routes() netset.Prefixes {
 	}
 	h := d.live.now.Load()
 	return netset.PrefixesOf(h.Installed...).Difference(netset.PrefixesOf(h.Addresses...))
+}
+
+// HasAddress reports whether addr is one of the TUN's own addresses, those it holds now.
+func (d *Device) HasAddress(addr netip.Addr) bool {
+	if d.live == nil {
+		return false
+	}
+	for _, p := range d.live.now.Load().Addresses {
+		if p.Addr() == addr {
+			return true
+		}
+	}
+	return false
 }
 
 // Config returns the Config the TUN holds: the one it was opened with, with the addresses, MTU and routes it holds now.

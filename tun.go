@@ -274,6 +274,10 @@ type Options struct {
 	Stack Stack
 	// Addresses are the device's own addresses with their subnets, which StackMixed needs; nil takes those the *Device of Open holds when Serve starts.
 	Addresses []netip.Prefix
+	// Local reports whether an address is one of the device's own: Serve writes a packet it reads to one back to the device, for the machine to take,
+	// as macOS, which routes the address of a point-to-point interface through the interface, sends what the machine sends to its own address into the TUN.
+	// nil takes the addresses the *Device of Open holds, following Reconfigure, and on another device the packets that go from an address to that same address.
+	Local func(netip.Addr) bool
 	// Rules decide what becomes of the TCP and UDP flows; without them every flow is handed to the handler, see Decide.
 	// They are the rules of package rule of netflow, which rule.Parse reads from their text, and are evaluated in their order, the first rule that matches the flow decides with its Action: rule.Capture hands it to the handler, with a ctx that carries the Name of the rule, see rule.NameOf, which rule.Mux dispatches by,
 	// rule.Pass relays it to its destination off the TUN with Direct, and rule.Reject refuses it: Serve resets a TCP connection, which tells the client at once, and drops the datagrams of a UDP flow, which an unconnected socket would not learn of from an ICMP port unreachable message anyway. The flows no rule matches are let through as well.
@@ -336,10 +340,13 @@ func Serve(ctx context.Context, d wgtun.Device, handler netflow.Handler, opts Op
 		}
 		handler = &rule.Handler{Matcher: matcher, Capture: handler, Pass: direct, SniffTimeout: opts.SniffTimeout}
 	}
+	if opts.Local == nil && isDevice && dev.dev != nil {
+		opts.Local = dev.dev.HasAddress
+	}
 	return stack.Serve(ctx, d, handler, stack.Options{
 		MTU: opts.MTU, AnswerTimeout: opts.AnswerTimeout, KeepAliveIdle: opts.KeepAliveIdle, KeepAliveInterval: opts.KeepAliveInterval,
 		MaxICMPSessions: opts.MaxICMPSessions, MaxUDPSessions: opts.MaxUDPSessions, SessionQueueLen: opts.SessionQueueLen, MaxTCPHandshakes: opts.MaxTCPHandshakes,
-		LinkQueueLen: opts.LinkQueueLen, Stack: opts.Stack, Addresses: opts.Addresses, Logger: opts.Logger,
+		LinkQueueLen: opts.LinkQueueLen, Stack: opts.Stack, Addresses: opts.Addresses, Logger: opts.Logger, Local: opts.Local,
 	})
 }
 

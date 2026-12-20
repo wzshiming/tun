@@ -236,6 +236,8 @@ func TestE2ERoot(t *testing.T) {
 	if !ttPingOK(t, "198.18.0.1") {
 		t.Error("ping 198.18.0.1 got no reply")
 	}
+	ttLocalConnect(t, "198.18.0.1")
+	ttLocalConnect(t, "fd00:6a77:7761::1")
 	ttServedVia(t, rec)
 
 	ttTeardown(t, cancel, errCh, dev)
