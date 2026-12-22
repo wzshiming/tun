@@ -2,7 +2,9 @@ package wintun
 
 import (
 	"fmt"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/wzshiming/tun/internal/guid"
 )
@@ -24,4 +26,38 @@ func TestWindowsGUIDSpellsTheUUID(t *testing.T) {
 	if got := windowsGUID(b).String(); got != want {
 		t.Errorf("windowsGUID(%x) = %s, want %s", b, got, want)
 	}
+}
+
+func TestWaitDrained(t *testing.T) {
+	const settle = 20 * time.Millisecond
+	t.Run("drained", func(t *testing.T) {
+		start := time.Now()
+		if !waitDrained(&ringHeader{head: 8, tail: 8}, settle, 10*time.Second) {
+			t.Error("a drained ring did not count as drained")
+		}
+		if took := time.Since(start); took < settle {
+			t.Errorf("returned after %v, want the ring drained for %v", took, settle)
+		}
+	})
+	t.Run("ended", func(t *testing.T) {
+		if !waitDrained(&ringHeader{head: ^uint32(0), tail: 8}, settle, 10*time.Second) {
+			t.Error("an ended ring did not count as drained")
+		}
+	})
+	t.Run("held", func(t *testing.T) {
+		if waitDrained(&ringHeader{tail: 8}, settle, 50*time.Millisecond) {
+			t.Error("a ring with a packet out counted as drained")
+		}
+	})
+	t.Run("drained later", func(t *testing.T) {
+		r := &ringHeader{tail: 8}
+		var done atomic.Bool
+		time.AfterFunc(50*time.Millisecond, func() {
+			done.Store(true)
+			atomic.StoreUint32(&r.head, 8)
+		})
+		if !waitDrained(r, settle, 10*time.Second) || !done.Load() {
+			t.Error("did not wait for the packet that was out")
+		}
+	})
 }
