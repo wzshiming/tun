@@ -29,7 +29,7 @@ Both stacks also cut the per-packet work of bulk TCP:
 - On Linux, the TUN has a queue a processor, up to 8, which the kernel spreads the flows it sends over; the stack reads and writes each queue in a goroutine of its own. A queue past the first stays detached, getting nothing, until `Serve` reads it, so a TUN read by anything else works as one of a queue.
 - Everywhere, gVisor works on the packets it reads on up to 8 goroutines, one a processor, each taking the flows that hash to it in order: a TCP flow by its addresses and ports, a UDP session by its client's address and port.
 - A gVisor TCP connection's receive buffer grows with its rate and round trip up to 8 MiB, past gVisor's 4 MiB, for clients some milliseconds away.
-- On Windows, the connections `mixed` hands to the system have a 1 MiB receive buffer: Windows' receive window auto-tuning otherwise holds their window at 128 or 256 KiB, which halves a single upload at random.
+- On Windows, the connections `mixed` hands to the system have a 1 MiB receive buffer: Windows' receive window auto-tuning otherwise holds their window at 128 or 256 KiB, which halves a single upload at random. Their send buffer is 1 MiB too, so that a relay reads on while the client takes what it wrote.
 
 ## License
 
