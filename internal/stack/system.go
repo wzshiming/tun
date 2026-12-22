@@ -580,6 +580,9 @@ type systemConn struct {
 func (c *systemConn) LocalAddr() net.Addr  { return c.local }
 func (c *systemConn) RemoteAddr() net.Addr { return c.remote }
 
+// RelayConn returns the conn of the system, which the reads, the writes and the deadlines go to: what relays the flow, as the TCP handler of netflow, copies between it and another socket without a trip through this process where the system can.
+func (c *systemConn) RelayConn() net.Conn { return c.Conn }
+
 // CloseWrite sends the client a FIN.
 func (c *systemConn) CloseWrite() error {
 	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
