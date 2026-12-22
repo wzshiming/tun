@@ -4,6 +4,9 @@ package wintun
 import (
 	"encoding/binary"
 	"errors"
+	"sync/atomic"
+	"time"
+	"unsafe"
 
 	wt "github.com/wzshiming/wintun"
 	"golang.org/x/sys/windows"
@@ -71,6 +74,8 @@ type sessionRing struct {
 	adapter  *wt.Adapter
 	session  *wt.Session
 	readWait windows.Handle
+	// first is the packet of the send ring at the lowest address so far: the ring's first, as a session starts there.
+	first atomic.Pointer[byte]
 }
 
 // ringErr maps the Wintun error codes to the ring.Ring errors.
@@ -101,14 +106,64 @@ func (r *sessionRing) Allocate(n int) ([]byte, error) {
 	if err != nil {
 		return nil, ringErr(err)
 	}
-	return p, nil
+	at := unsafe.SliceData(p)
+	for {
+		first := r.first.Load()
+		if first != nil && uintptr(unsafe.Pointer(first)) <= uintptr(unsafe.Pointer(at)) || r.first.CompareAndSwap(first, at) {
+			return p, nil
+		}
+	}
 }
 
 func (r *sessionRing) Send(p []byte) { r.session.SendPacket(p) }
 func (r *sessionRing) Wait()         { windows.WaitForSingleObject(r.readWait, windows.INFINITE) }
 func (r *sessionRing) Wake()         { windows.SetEvent(r.readWait) }
 
+// End waits for the driver to be done with the send ring first. As the last packet comes back from Windows, Wintun 0.14.1 says so
+// before it writes the ring's head, and ending the session unmaps the ring as soon as that is said, so ending it with packets
+// still out can have the driver write to the unmapped ring, which stops the machine: bug check 0x50 in wintun.sys.
 func (r *sessionRing) End() {
+	if first := r.first.Load(); first != nil {
+		waitDrained((*ringHeader)(unsafe.Pointer(uintptr(unsafe.Pointer(first))-packetOffset)), drainSettle, drainTimeout)
+	}
 	r.session.End()
 	r.adapter.Close()
+}
+
+// ringHeader is the start of the driver's TUN_RING, which the first packet's TUN_PACKET, its size and then its data, follows.
+type ringHeader struct {
+	// head is where the driver is done up to, and tail where the packets sent end, equal once it is done with them all; an ended ring's head is all ones.
+	head, tail uint32
+	alertable  int32
+}
+
+// packetOffset is where the data of a ring's first packet starts.
+const packetOffset = unsafe.Sizeof(ringHeader{}) + unsafe.Sizeof(uint32(0))
+
+const (
+	// drainSettle is how long a ring has to stay drained: the driver writes the head outside its lock, so the write of an earlier packet can follow that of the last.
+	drainSettle = 10 * time.Millisecond
+	// drainTimeout bounds how long End waits for packets Windows holds on to, or for a head that such a late write left behind, which none corrects.
+	drainTimeout = 5 * time.Second
+)
+
+// waitDrained waits until the driver has been done with every packet of the ring for settle, or has ended the ring, reporting whether it was within timeout.
+func waitDrained(r *ringHeader, settle, timeout time.Duration) bool {
+	start := time.Now()
+	since := start
+	for {
+		head, now := atomic.LoadUint32(&r.head), time.Now()
+		switch {
+		case head == ^uint32(0):
+			return true
+		case head != atomic.LoadUint32(&r.tail):
+			since = now
+		case now.Sub(since) >= settle:
+			return true
+		}
+		if now.Sub(start) >= timeout {
+			return false
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
