@@ -307,11 +307,9 @@ func readVnet(f *os.File, inject func(packet []byte), sys *systemTCP, logf func(
 // With queues, those of dev when it carries virtio-net headers, a packet the stack leaves the kernel to segment or checksum, of up to 64 KiB, goes to a queue with its header, after the batch before it:
 // with one queue, written here; with more, by the goroutine of the queue its flow hashes to, which keeps the packets of a flow in order.
 func writePackets(ctx context.Context, dev wgtun.Device, queues []*os.File, ep *channel.Endpoint, taken func(), write func([][]byte) error, logf func(format string, args ...any)) {
-	bufs := make([][]byte, dev.BatchSize())
-	for i := range bufs {
-		bufs[i] = make([]byte, offset+65535)
-	}
-	batch := make([][]byte, 0, len(bufs))
+	// The buffers are made as a batch first needs them: most stay far from filling one.
+	var bufs [][]byte
+	batch := make([][]byte, 0, dev.BatchSize())
 	failing := false
 	flush := func() {
 		if len(batch) > 0 {
@@ -334,8 +332,12 @@ func writePackets(ctx context.Context, dev wgtun.Device, queues []*os.File, ep *
 			if h, ok := vnetHdrOf(pkt); ok && qw != nil && pkt.Size() <= 65535 {
 				flush()
 				qw.write(h, pkt)
-			} else if buf := bufs[len(batch)]; pkt.Size() <= int(ep.MTU()) {
+			} else if pkt.Size() <= int(ep.MTU()) {
 				// A packet over the MTU would be cut short, so it is dropped instead.
+				if len(batch) == len(bufs) {
+					bufs = append(bufs, make([]byte, offset+65535))
+				}
+				buf := bufs[len(batch)]
 				n := offset
 				for _, view := range pkt.AsSlices() {
 					n += copy(buf[n:], view)
@@ -343,7 +345,7 @@ func writePackets(ctx context.Context, dev wgtun.Device, queues []*os.File, ep *
 				batch = append(batch, buf[:n])
 			}
 			pkt.DecRef()
-			if len(batch) == len(bufs) {
+			if len(batch) == cap(batch) {
 				break
 			}
 			pkt = ep.Read()
@@ -365,10 +367,26 @@ type queueWriters struct {
 }
 
 type queueWriter struct {
-	f       *os.File
-	free    chan []byte
-	full    chan []byte
+	f    *os.File
+	free chan []byte
+	full chan []byte
+	// made is how many buffers take made, up to what free holds.
+	made    int
 	failing bool
+}
+
+// take returns a buffer free to fill, making one while there are fewer than free holds, or waiting for one.
+func (w *queueWriter) take() []byte {
+	select {
+	case b := <-w.free:
+		return b
+	default:
+	}
+	if w.made < cap(w.free) {
+		w.made++
+		return make([]byte, offset+65535)
+	}
+	return <-w.free
 }
 
 func newQueueWriters(ctx context.Context, queues []*os.File, logf func(format string, args ...any)) *queueWriters {
@@ -379,9 +397,6 @@ func newQueueWriters(ctx context.Context, queues []*os.File, logf func(format st
 	}
 	for _, f := range queues {
 		w := &queueWriter{f: f, free: make(chan []byte, depth), full: make(chan []byte, depth)}
-		for range depth {
-			w.free <- make([]byte, offset+65535)
-		}
 		qw.queues = append(qw.queues, w)
 		if len(queues) > 1 {
 			qw.done.Go(func() {
@@ -408,7 +423,7 @@ func (qw *queueWriters) write(h vnetHdr, pkt *stack.PacketBuffer) {
 		}
 		w = qw.queues[flowHash(head[:n])%uint32(len(qw.queues))]
 	}
-	buf := <-w.free
+	buf := w.take()
 	h.encode(buf[offset-vnetHdrLen:])
 	n := offset
 	for _, view := range pkt.AsSlices() {

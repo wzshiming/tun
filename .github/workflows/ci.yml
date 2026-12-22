@@ -41,6 +41,10 @@ jobs:
         run: go test ./internal/stack -race -count=1
         env:
           STACK_TEST_BATCH: 1
+      - name: Test the stack writing each packet as it sends it
+        run: go test ./internal/stack -race -count=1
+        env:
+          STACK_TEST_DIRECT: 1
       - name: Build without cgo
         shell: bash
         run: CGO_ENABLED=0 go build ./...

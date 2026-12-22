@@ -132,7 +132,7 @@ func (g *gateway) forwardTCP(r *tcp.ForwarderRequest) {
 			ep.SetSockOpt(&idle)
 			ep.SetSockOpt(&interval)
 			ep.SocketOptions().SetKeepAlive(true)
-			return gonet.NewTCPConn(&wq, ep), nil
+			return gonet.NewTCPConn(&wq, lettingGo{ep}), nil
 		},
 		capture.Refuse{
 			Reject: func() { complete(true) },
@@ -152,6 +152,16 @@ func (g *gateway) forwardTCP(r *tcp.ForwarderRequest) {
 			},
 		},
 	))
+}
+
+// lettingGo is a TCP endpoint that keeps no reference to what was written to it: gVisor's keeps the last Payloader it copied from until the next write,
+// and with it the writer's buffer, while the connection idles and for the minute of its TIME-WAIT.
+type lettingGo struct{ tcpip.Endpoint }
+
+func (e lettingGo) Write(p tcpip.Payloader, opts tcpip.WriteOptions) (int64, tcpip.Error) {
+	held := &struct{ tcpip.Payloader }{p}
+	defer func() { held.Payloader = nil }()
+	return e.Endpoint.Write(held, opts)
 }
 
 // netProtoOf returns the IP of ip.

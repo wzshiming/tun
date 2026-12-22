@@ -304,3 +304,21 @@ func (r *ttEndingRing) Receive() ([]byte, error) {
 	}
 	return p, err
 }
+
+func TestRingDeviceWritePacketJoinsItsParts(t *testing.T) {
+	ring := ttNewRingFake()
+	dev := New(ring, "tun0", 1500)
+	if err := dev.WritePacket([][]byte{[]byte("he"), nil, []byte("ader"), []byte("data")}); err != nil {
+		t.Errorf("WritePacket = %v, want nil", err)
+	}
+	if err := dev.WritePacket([][]byte{make([]byte, packetMax), {1}}); err != nil {
+		t.Errorf("WritePacket of a packet too large = %v, want nil", err)
+	}
+	if len(ring.sent) != 1 || string(ring.sent[0]) != "headerdata" {
+		t.Errorf("sent %q, want [headerdata]", ring.sent)
+	}
+	dev.Close()
+	if err := dev.WritePacket([][]byte{{1}}); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("WritePacket after Close = %v, want os.ErrClosed", err)
+	}
+}
