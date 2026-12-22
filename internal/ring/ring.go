@@ -7,6 +7,7 @@ import (
 	"os"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	wgtun "golang.zx2c4.com/wireguard/tun"
 )
@@ -16,6 +17,13 @@ const packetMax = 65535
 
 // batchSize is how many packets a Device takes per Read.
 const batchSize = 32
+
+const (
+	// fullWait bounds how long a Write waits for room in a full ring. The system empties a ring in a few milliseconds, unless apps leave the packets it holds unread.
+	fullWait = 20 * time.Millisecond
+	// fullPoll is how long it sleeps between looks: a ring does not tell when it has room.
+	fullPoll = 100 * time.Microsecond
+)
 
 // Errors a Ring returns in place of its platform's codes.
 var (
@@ -47,6 +55,8 @@ type Device struct {
 	mtu    int
 	events chan wgtun.Event
 	closed atomic.Bool
+	// stuck is set once a Write waited fullWait for room in vain, and until a packet fits again: the ring takes nothing, so no other waits.
+	stuck atomic.Bool
 	// running is held for reading by Read and Write, so Close can wait for them.
 	running sync.RWMutex
 	once    sync.Once
@@ -104,13 +114,13 @@ func (d *Device) Write(bufs [][]byte, offset int) (int, error) {
 		if len(b) > packetMax {
 			continue
 		}
-		p, err := d.ring.Allocate(len(b))
+		p, err := d.allocate(len(b))
 		switch {
 		case err == nil:
 			copy(p, b)
 			d.ring.Send(p)
 		case errors.Is(err, ErrFull):
-			// The ring is full, so the packet is dropped.
+			// The ring stayed full, so the packet is dropped.
 		case errors.Is(err, ErrEnded):
 			return i, os.ErrClosed
 		default:
@@ -118,6 +128,31 @@ func (d *Device) Write(bufs [][]byte, offset int) (int, error) {
 		}
 	}
 	return len(bufs), nil
+}
+
+// allocate returns n bytes of the send ring, waiting up to fullWait for room.
+// A burst of a few connections fills a ring before the system takes the packets; dropping the rest of it, where nothing but this machine is in the way,
+// costs a connection of gVisor's a retransmission timeout, each twice the one before, for every packet or two: seconds without data.
+func (d *Device) allocate(n int) ([]byte, error) {
+	p, err := d.ring.Allocate(n)
+	if err == nil {
+		d.stuck.Store(false)
+		return p, nil
+	}
+	if !errors.Is(err, ErrFull) || d.stuck.Load() {
+		return nil, err
+	}
+	for deadline := time.Now().Add(fullWait); time.Now().Before(deadline); {
+		if d.closed.Load() {
+			return nil, ErrEnded
+		}
+		time.Sleep(fullPoll)
+		if p, err = d.ring.Allocate(n); !errors.Is(err, ErrFull) {
+			return p, err
+		}
+	}
+	d.stuck.Store(true)
+	return nil, err
 }
 
 func (d *Device) MTU() (int, error)          { return d.mtu, nil }

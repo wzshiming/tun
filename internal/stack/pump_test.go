@@ -77,7 +77,7 @@ func TestWritePacketsLeavesABatchingDeviceRoomToCoalesce(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			writePackets(ctx, dev, nil, ep, testWrite(dev), func(string, ...any) {})
+			writePackets(ctx, dev, nil, ep, func() {}, testWrite(dev), func(string, ...any) {})
 		}()
 		pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData([]byte{0x45, 0, 0, 20})})
 		var pkts stack.PacketBufferList
@@ -117,7 +117,7 @@ func TestWritePacketsFollowsTheMTUOfTheLink(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		writePackets(ctx, dev, nil, ep, testWrite(dev), func(string, ...any) {})
+		writePackets(ctx, dev, nil, ep, func() {}, testWrite(dev), func(string, ...any) {})
 	}()
 	defer func() {
 		cancel()

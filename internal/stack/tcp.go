@@ -33,6 +33,44 @@ func (g *gateway) handleTCP(id stack.TransportEndpointID, pkt *stack.PacketBuffe
 	return true
 }
 
+// synOf returns the connection packet, an IP packet, asks for, or nil unless it is a SYN.
+func synOf(packet []byte) *stack.TransportEndpointID {
+	var src, dst tcpip.Address
+	var segment header.TCP
+	switch header.IPVersion(packet) {
+	case header.IPv4Version:
+		ip := header.IPv4(packet)
+		if !ip.IsValid(len(packet)) || ip.TransportProtocol() != header.TCPProtocolNumber || ip.FragmentOffset() != 0 {
+			return nil
+		}
+		src, dst, segment = ip.SourceAddress(), ip.DestinationAddress(), header.TCP(ip.Payload())
+	case header.IPv6Version:
+		ip := header.IPv6(packet)
+		if !ip.IsValid(len(packet)) || tcpip.TransportProtocolNumber(ip.NextHeader()) != header.TCPProtocolNumber {
+			return nil
+		}
+		src, dst, segment = ip.SourceAddress(), ip.DestinationAddress(), header.TCP(ip.Payload())
+	}
+	if len(segment) < header.TCPMinimumSize || segment.Flags()&(header.TCPFlagSyn|header.TCPFlagAck) != header.TCPFlagSyn {
+		return nil
+	}
+	return &stack.TransportEndpointID{LocalAddress: dst, LocalPort: segment.DestinationPort(), RemoteAddress: src, RemotePort: segment.SourcePort()}
+}
+
+// endTimeWait ends the connection id if it is in TIME-WAIT, for the SYN of a new one from the same port to start it:
+// gVisor hands such a SYN to an endpoint listening on the address, and drops it, unanswered for a minute, where a forwarder takes the connections instead.
+// The client's system has forgotten the old connection by then, and no old segment lingers on the way from it.
+// One whose data is not read yet stays until it is.
+func endTimeWait(s *stack.Stack, protocol tcpip.NetworkProtocolNumber, id stack.TransportEndpointID) {
+	ep, ok := s.FindTransportEndpoint(protocol, tcp.ProtocolNumber, id, nicID).(*tcp.Endpoint)
+	if !ok || ep.EndpointState() != tcp.StateTimeWait {
+		return
+	}
+	if unread, err := ep.GetSockOptInt(tcpip.ReceiveQueueSizeOption); err == nil && unread == 0 {
+		ep.Abort()
+	}
+}
+
 // synQuotes keeps the SYN of each TCP connection request in flight, from its IP header on, as an ICMP error quotes it.
 // It keeps no more than max, the forwarder's limit of requests in flight, so the SYNs the forwarder drops at that limit cannot pile up; a request whose SYN is not kept is reset instead.
 type synQuotes struct {

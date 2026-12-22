@@ -121,6 +121,14 @@ jobs:
             TestE2EBypassDefaultInterfaceIsUpAndNotLoopback TestE2EBypassBindsUDPToIPv4DefaultInterface; do
             grep -qF -- "--- PASS: $t (" "$RUNNER_TEMP/tun-e2e.log" || { echo "$t did not pass"; exit 1; }
           done
+      # The race detector slows the stack too much to fill the queues this test is about.
+      - name: E2E parallel downloads
+        shell: bash
+        run: |
+          go test -c -o "$RUNNER_TEMP/tun-e2e-fast.exe" ./e2e
+          sudo=; if [ "$RUNNER_OS" != Windows ]; then sudo="sudo -n"; fi
+          $sudo env TUN_E2E=1 "$RUNNER_TEMP/tun-e2e-fast.exe" -test.v -test.timeout 3m -test.run '^TestE2ERootParallelDownloads$' | tee "$RUNNER_TEMP/tun-e2e-fast.log"
+          grep -qF -- "--- PASS: TestE2ERootParallelDownloads (" "$RUNNER_TEMP/tun-e2e-fast.log"
       - name: Network state
         if: always() && runner.os == 'Linux'
         run: |

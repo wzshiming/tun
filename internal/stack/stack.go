@@ -161,8 +161,8 @@ func Serve(ctx context.Context, dev wgtun.Device, handler netflow.Handler, opts 
 
 	readErr := make(chan error, 1)
 	var pumps sync.WaitGroup
-	pumps.Go(func() { readErr <- readPackets(dev, queues, ep, defaultShards(), sys, opts.Local, write, opts.logf) })
-	pumps.Go(func() { writePackets(runCtx, dev, queues, ep, write, opts.logf) })
+	pumps.Go(func() { readErr <- readPackets(dev, queues, s, ep, defaultShards(), sys, opts.Local, write, opts.logf) })
+	pumps.Go(func() { writePackets(runCtx, dev, queues, ep, g.room.taken, write, opts.logf) })
 	select {
 	case <-ctx.Done():
 	case err = <-readErr:
@@ -223,6 +223,8 @@ type gateway struct {
 	logf   func(format string, args ...any)
 	logger flowlog.Logger
 	s      *stack.Stack
+	// room is that of the link's queue.
+	room *linkRoom
 	// answerTimeout is Options.AnswerTimeout with its default, read once.
 	answerTimeout time.Duration
 	// keepAliveIdle and keepAliveInterval are Options.KeepAliveIdle and Options.KeepAliveInterval with their defaults, read once.
@@ -291,16 +293,17 @@ func (g *gateway) newStack(dev wgtun.Device, gso bool, opts Options) (_ *stack.S
 		return nil, nil, fmt.Errorf("stack: set the TCP receive buffer sizes: %s", e)
 	}
 	ep := channel.New(opts.linkQueueLen(), uint32(mtu), "")
-	var link stack.LinkEndpoint = ep
+	g.room = &linkRoom{ctx: g.ctx, size: opts.linkQueueLen()}
+	var link stack.LinkEndpoint
 	if gso {
 		// readVnet checks the transport checksums the kernel does not.
 		ep.LinkEPCapabilities |= stack.CapabilityRXChecksumOffload
 		ep.SupportedGSOKind = stack.HostGSOSupported
-		link = gsoEndpoint{ep}
+		link = linkEndpoint{ep, g.room}
 	} else {
 		// Without the kernel to cut them, the stack's TCP builds the segments of up to 64 KiB of data at once, each within the MTU, which writePackets writes in one batch.
 		ep.SupportedGSOKind = stack.GVisorGSOSupported
-		link = gsoEndpoint{ep}
+		link = linkEndpoint{ep, g.room}
 	}
 	if e := s.CreateNIC(nicID, link); e != nil {
 		return nil, nil, fmt.Errorf("stack: create NIC: %s", e)
@@ -331,10 +334,77 @@ func (g *gateway) newStack(dev wgtun.Device, gso bool, opts Options) (_ *stack.S
 // maxReceiveBuffer is the most a TCP connection's receive buffer grows to.
 const maxReceiveBuffer = 8 << 20
 
-// gsoEndpoint is a channel endpoint whose GSO packets take up to 64 KiB, as the kernel cuts them, where channel's own take 32.
-type gsoEndpoint struct{ *channel.Endpoint }
+// linkEndpoint is a channel endpoint whose GSO packets take up to 64 KiB, as the kernel cuts them, where channel's own take 32,
+// and which waits for room in its queue for the packets that find it full, where channel's own drops them.
+type linkEndpoint struct {
+	*channel.Endpoint
+	room *linkRoom
+}
 
-func (gsoEndpoint) GSOMaxSize() uint32 { return 1<<16 - 1 }
+func (linkEndpoint) GSOMaxSize() uint32 { return 1<<16 - 1 }
+
+// WritePackets queues pkts for the device, waiting for room while the queue is full, until the stack ends.
+func (e linkEndpoint) WritePackets(pkts stack.PacketBufferList) (int, tcpip.Error) {
+	queued, err := e.Endpoint.WritePackets(pkts)
+	for err == nil && queued < pkts.Len() {
+		if !e.room.wait(e.Endpoint) {
+			break
+		}
+		var rest stack.PacketBufferList
+		for _, pkt := range pkts.AsSlice()[queued:] {
+			rest.PushBack(pkt)
+		}
+		var n int
+		n, err = e.Endpoint.WritePackets(rest)
+		queued += n
+	}
+	return queued, err
+}
+
+// linkRoom has the writers of a link queue of size packets that is full wait for room, until ctx ends.
+type linkRoom struct {
+	ctx  context.Context
+	size int
+	// waiting tells that more is not nil.
+	waiting atomic.Bool
+	mu      sync.Mutex
+	more    chan struct{} // closed as a packet is taken, nil while none waits
+}
+
+// wait waits until a packet was taken from the queue of ep, unless it has room by now, and reports false once ctx ends.
+func (r *linkRoom) wait(ep *channel.Endpoint) bool {
+	r.mu.Lock()
+	if r.more == nil {
+		r.more = make(chan struct{})
+		r.waiting.Store(true)
+	}
+	more := r.more
+	r.mu.Unlock()
+	// A packet taken before waiting was set told no one.
+	if ep.NumQueued() < r.size {
+		return r.ctx.Err() == nil
+	}
+	select {
+	case <-more:
+		return true
+	case <-r.ctx.Done():
+		return false
+	}
+}
+
+// taken tells those that wait that a packet was taken from the queue.
+func (r *linkRoom) taken() {
+	if r == nil || !r.waiting.Load() {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.more != nil {
+		close(r.more)
+		r.more = nil
+		r.waiting.Store(false)
+	}
+}
 
 func addrPort(addr tcpip.Address, port uint16) netip.AddrPort {
 	ip, _ := netip.AddrFromSlice(addr.AsSlice())

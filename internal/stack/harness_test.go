@@ -69,6 +69,8 @@ type fakeDevice struct {
 	unreachable atomic.Int32
 	// severed makes the device drop every packet, the client's and Serve's alike.
 	severed atomic.Bool
+	// lastSeq is the sequence number of the client's last TCP packet.
+	lastSeq atomic.Uint32
 }
 
 func (d *fakeDevice) File() *os.File           { return nil }
@@ -146,6 +148,9 @@ func (d *fakeDevice) inject(packet []byte) {
 	if d.severed.Load() {
 		return
 	}
+	if seg := testTCPSegmentOf(packet); seg != nil {
+		d.lastSeq.Store(seg.SequenceNumber())
+	}
 	queue := d.inbound
 	if d.synArmed.Load() && testIsSYN(packet) {
 		// A retransmitted SYN could open the connection in place of one Serve dropped.
@@ -158,6 +163,25 @@ func (d *fakeDevice) inject(packet []byte) {
 	case queue <- packet:
 	case <-d.closed:
 	}
+}
+
+// testTCPSegmentOf returns the TCP segment of packet, or nil if it carries none.
+func testTCPSegmentOf(packet []byte) header.TCP {
+	var segment []byte
+	switch header.IPVersion(packet) {
+	case header.IPv4Version:
+		if ip := header.IPv4(packet); ip.IsValid(len(packet)) && ip.TransportProtocol() == header.TCPProtocolNumber {
+			segment = ip.Payload()
+		}
+	case header.IPv6Version:
+		if ip := header.IPv6(packet); ip.IsValid(len(packet)) && tcpip.TransportProtocolNumber(ip.NextHeader()) == header.TCPProtocolNumber {
+			segment = ip.Payload()
+		}
+	}
+	if len(segment) < header.TCPMinimumSize {
+		return nil
+	}
+	return segment
 }
 
 // segmentSYN makes Read return the client's next TCP SYN as (1, tun.ErrTooManySegments) and drops every later SYN.
