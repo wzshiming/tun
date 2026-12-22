@@ -61,17 +61,10 @@ func isVnet(f *os.File) bool {
 	return ok
 }
 
-// extraQueuesOf returns the queues of a multi-queue TUN past its first, of the device dev is or wraps, as Unwrap returns it, that has a Queues method.
+// extraQueuesOf returns the queues of a multi-queue TUN past its first, of the device dev is or wraps that has a Queues method.
 func extraQueuesOf(dev wgtun.Device) []*os.File {
-	for d := dev; d != nil; {
-		if q, ok := d.(interface{ Queues() []*os.File }); ok {
-			return q.Queues()
-		}
-		u, ok := d.(interface{ Unwrap() wgtun.Device })
-		if !ok {
-			return nil
-		}
-		d = u.Unwrap()
+	if q, ok := deviceAs[interface{ Queues() []*os.File }](dev); ok {
+		return q.Queues()
 	}
 	return nil
 }

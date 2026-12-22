@@ -287,10 +287,15 @@ func (g *gateway) newStack(dev wgtun.Device, gso bool, opts Options) (_ *stack.S
 		return nil, nil, fmt.Errorf("stack: enable TCP SACK: %s", e)
 	}
 	// The receive buffer of a connection grows with its rate and round trip up to maxReceiveBuffer, past gVisor's 4 MiB:
-	// a client a few milliseconds away fills that at a few hundred MB/s. The send buffer stays as it is, as one larger only sends bursts the link's queue drops.
+	// a client a few milliseconds away fills that at a few hundred MB/s.
 	rcv := tcpip.TCPReceiveBufferSizeRangeOption{Min: tcp.MinBufferSize, Default: tcp.DefaultReceiveBufferSize, Max: maxReceiveBuffer}
 	if e := s.SetTransportProtocolOption(tcp.ProtocolNumber, &rcv); e != nil {
 		return nil, nil, fmt.Errorf("stack: set the TCP receive buffer sizes: %s", e)
+	}
+	// The send buffer does not grow: the client is this machine, or one close by, and what a larger one holds only waits in memory, up to gVisor's 4 MiB a connection.
+	snd := tcpip.TCPSendBufferSizeRangeOption{Min: tcp.MinBufferSize, Default: tcp.DefaultSendBufferSize, Max: tcp.DefaultSendBufferSize}
+	if e := s.SetTransportProtocolOption(tcp.ProtocolNumber, &snd); e != nil {
+		return nil, nil, fmt.Errorf("stack: set the TCP send buffer sizes: %s", e)
 	}
 	ep := channel.New(opts.linkQueueLen(), uint32(mtu), "")
 	g.room = &linkRoom{ctx: g.ctx, size: opts.linkQueueLen()}
@@ -301,9 +306,12 @@ func (g *gateway) newStack(dev wgtun.Device, gso bool, opts Options) (_ *stack.S
 		ep.SupportedGSOKind = stack.HostGSOSupported
 		link = linkEndpoint{ep, g.room}
 	} else {
-		// Without the kernel to cut them, the stack's TCP builds the segments of up to 64 KiB of data at once, each within the MTU, which writePackets writes in one batch.
+		// Without the kernel to cut them, the stack's TCP builds the segments of up to 64 KiB of data at once, each within the MTU, which writePackets writes in one batch, or directEndpoint one by one.
 		ep.SupportedGSOKind = stack.GVisorGSOSupported
 		link = linkEndpoint{ep, g.room}
+		if w, ok := deviceAs[packetWriter](dev); ok {
+			link = directEndpoint{ep, g.ctx, w, g.logf, new(atomic.Bool)}
+		}
 	}
 	if e := s.CreateNIC(nicID, link); e != nil {
 		return nil, nil, fmt.Errorf("stack: create NIC: %s", e)

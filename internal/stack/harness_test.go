@@ -126,6 +126,19 @@ func (d *fakeDevice) Write(bufs [][]byte, offset int) (int, error) {
 	return len(bufs), nil
 }
 
+// directDevice is a fakeDevice that takes packets in parts from any goroutine, as a Wintun ring does.
+type directDevice struct {
+	*fakeDevice
+	mu sync.Mutex
+}
+
+func (d *directDevice) WritePacket(parts [][]byte) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := d.Write([][]byte{bytes.Join(parts, nil)}, 0)
+	return err
+}
+
 func (d *fakeDevice) Close() error {
 	d.closeCalls.Add(1)
 	d.release()
@@ -346,7 +359,12 @@ func testServeWith(t testing.TB, opts Options, handler netflow.Handler) *testEnv
 	alive, stop := context.WithCancel(context.Background())
 	env := &testEnv{dev: dev, client: client, cancel: cancel, alive: alive, done: make(chan struct{})}
 	go func() {
-		env.err = Serve(ctx, dev, handler, opts)
+		served := tun.Device(dev)
+		// STACK_TEST_DIRECT=1 has Serve write each packet as the stack sends it, as it does to a Wintun ring.
+		if os.Getenv("STACK_TEST_DIRECT") == "1" {
+			served = &directDevice{fakeDevice: dev}
+		}
+		env.err = Serve(ctx, served, handler, opts)
 		close(env.done)
 		stop()
 	}()

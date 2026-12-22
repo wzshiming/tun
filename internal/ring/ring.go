@@ -109,25 +109,49 @@ func (d *Device) Write(bufs [][]byte, offset int) (int, error) {
 		return 0, os.ErrClosed
 	}
 	for i, b := range bufs {
-		b = b[offset:]
-		// A packet too large for the ring is dropped, as a full ring drops one, not failed as the relay does.
-		if len(b) > packetMax {
-			continue
-		}
-		p, err := d.allocate(len(b))
-		switch {
-		case err == nil:
-			copy(p, b)
-			d.ring.Send(p)
-		case errors.Is(err, ErrFull):
-			// The ring stayed full, so the packet is dropped.
-		case errors.Is(err, ErrEnded):
-			return i, os.ErrClosed
-		default:
-			return i, fmt.Errorf("tun: write: %w", err)
+		if err := d.send(b[offset:]); err != nil {
+			return i, err
 		}
 	}
 	return len(bufs), nil
+}
+
+// WritePacket writes the packet that parts make up, in their order, straight to the ring. It may be called from several goroutines at once.
+func (d *Device) WritePacket(parts [][]byte) error {
+	d.running.RLock()
+	defer d.running.RUnlock()
+	if d.closed.Load() {
+		return os.ErrClosed
+	}
+	return d.send(parts...)
+}
+
+// send copies the packet that parts make up to the ring; running is held.
+func (d *Device) send(parts ...[]byte) error {
+	size := 0
+	for _, part := range parts {
+		size += len(part)
+	}
+	// A packet too large for the ring is dropped, as a full ring drops one, not failed as the relay does.
+	if size > packetMax {
+		return nil
+	}
+	p, err := d.allocate(size)
+	switch {
+	case err == nil:
+		n := 0
+		for _, part := range parts {
+			n += copy(p[n:], part)
+		}
+		d.ring.Send(p)
+		return nil
+	case errors.Is(err, ErrFull):
+		// The ring stayed full, so the packet is dropped.
+		return nil
+	case errors.Is(err, ErrEnded):
+		return os.ErrClosed
+	}
+	return fmt.Errorf("tun: write: %w", err)
 }
 
 // allocate returns n bytes of the send ring, waiting up to fullWait for room.
