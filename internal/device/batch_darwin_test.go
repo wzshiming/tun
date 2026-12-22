@@ -102,3 +102,11 @@ func TestBatchTUNReadWaitsUntilClose(t *testing.T) {
 		t.Fatal("Read still waits after Close")
 	}
 }
+
+func TestPendingPacketsFitTheReceiveBuffer(t *testing.T) {
+	for _, tt := range []struct{ size, want int }{{0, 1}, {512 << 10, 7}, {4 << 20, 63}, {64 << 20, batchSize}} {
+		if got := pendingPackets(tt.size); got != tt.want {
+			t.Errorf("pendingPackets(%d) = %d, want %d", tt.size, got, tt.want)
+		}
+	}
+}
