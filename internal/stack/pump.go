@@ -300,13 +300,13 @@ func readVnet(f *os.File, inject func(packet []byte), sys *systemTCP, logf func(
 	}
 }
 
-// writePackets writes the packets the stack sends to dev, in batches of those already queued.
+// writePackets writes the packets the stack sends to dev, in batches of those already queued, calling taken as it takes each from the queue of ep.
 // A packet takes at most the link MTU, which the stack never exceeds, but a buffer has room for 65535 bytes past offset:
 // a Linux TUN with offloads coalesces the segments of a flow in a batch into the first one's buffer, which it can only grow within its capacity, and the MTU may grow.
 // A write that fails loses its batch, which logf reports once for the failures in a row, unless ctx ended, as the device is closed under the write then.
 // With queues, those of dev when it carries virtio-net headers, a packet the stack leaves the kernel to segment or checksum, of up to 64 KiB, goes to a queue with its header, after the batch before it:
 // with one queue, written here; with more, by the goroutine of the queue its flow hashes to, which keeps the packets of a flow in order.
-func writePackets(ctx context.Context, dev wgtun.Device, queues []*os.File, ep *channel.Endpoint, write func([][]byte) error, logf func(format string, args ...any)) {
+func writePackets(ctx context.Context, dev wgtun.Device, queues []*os.File, ep *channel.Endpoint, taken func(), write func([][]byte) error, logf func(format string, args ...any)) {
 	bufs := make([][]byte, dev.BatchSize())
 	for i := range bufs {
 		bufs[i] = make([]byte, offset+65535)
@@ -330,6 +330,7 @@ func writePackets(ctx context.Context, dev wgtun.Device, queues []*os.File, ep *
 	}
 	for pkt := ep.ReadContext(ctx); pkt != nil; pkt = ep.ReadContext(ctx) {
 		for pkt != nil {
+			taken()
 			if h, ok := vnetHdrOf(pkt); ok && qw != nil && pkt.Size() <= 65535 {
 				flush()
 				qw.write(h, pkt)

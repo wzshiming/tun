@@ -16,6 +16,7 @@ type ttRingFake struct {
 	rx        [][]byte
 	sent      [][]byte
 	allocErrs []error // returned by successive allocate calls; nil means success
+	full      bool    // allocate returns ErrFull
 	ended     bool    // receive and allocate return ErrEnded
 	endCalls  int
 	released  int           // release zeroes the packet, as the ring may reuse it
@@ -55,6 +56,9 @@ func (r *ttRingFake) Allocate(n int) ([]byte, error) {
 	if r.ended {
 		return nil, ErrEnded
 	}
+	if r.full {
+		return nil, ErrFull
+	}
 	if len(r.allocErrs) > 0 {
 		err := r.allocErrs[0]
 		r.allocErrs = r.allocErrs[1:]
@@ -63,6 +67,12 @@ func (r *ttRingFake) Allocate(n int) ([]byte, error) {
 		}
 	}
 	return make([]byte, n), nil
+}
+
+func (r *ttRingFake) setFull(full bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.full = full
 }
 
 func (r *ttRingFake) Send(p []byte) {
@@ -127,17 +137,44 @@ func TestRingDeviceReadBlockedOnEmptyRingReturnsErrClosedOnClose(t *testing.T) {
 	}
 }
 
-func TestRingDeviceWriteDropsOnOverflowAndContinues(t *testing.T) {
+func TestRingDeviceWriteWaitsForRoom(t *testing.T) {
 	ring := ttNewRingFake()
-	ring.allocErrs = []error{ErrFull, nil}
+	ring.allocErrs = []error{ErrFull, ErrFull, nil}
 	dev := New(ring, "tun0", 1500)
 	defer dev.Close()
-	n, err := dev.Write([][]byte{[]byte("xxdropped"), []byte("xxkept")}, 2)
+	n, err := dev.Write([][]byte{[]byte("xxfirst"), []byte("xxsecond")}, 2)
 	if err != nil || n != 2 {
 		t.Fatalf("Write = %d, %v, want 2, nil", n, err)
 	}
-	if len(ring.sent) != 1 || string(ring.sent[0]) != "kept" {
-		t.Errorf("sent %q, want [kept]", ring.sent)
+	if len(ring.sent) != 2 || string(ring.sent[0]) != "first" || string(ring.sent[1]) != "second" {
+		t.Errorf("sent %q, want [first second]", ring.sent)
+	}
+}
+
+// A ring that stays full costs one wait, not one a packet, and takes packets again once it has room.
+func TestRingDeviceWriteDropsWhileTheRingStaysFull(t *testing.T) {
+	ring := ttNewRingFake()
+	ring.setFull(true)
+	dev := New(ring, "tun0", 1500)
+	defer dev.Close()
+	bufs := make([][]byte, 1000)
+	for i := range bufs {
+		bufs[i] = []byte("dropped")
+	}
+	start := time.Now()
+	if n, err := dev.Write(bufs, 0); err != nil || n != len(bufs) {
+		t.Fatalf("Write = %d, %v, want %d, nil", n, err, len(bufs))
+	}
+	if took := time.Since(start); took < fullWait || took > fullWait*100 {
+		t.Errorf("Write took %v, want one wait of %v", took, fullWait)
+	}
+	ring.setFull(false)
+	ring.allocErrs = []error{nil, ErrFull, nil}
+	if n, err := dev.Write([][]byte{[]byte("kept"), []byte("waited")}, 0); err != nil || n != 2 {
+		t.Fatalf("Write = %d, %v, want 2, nil", n, err)
+	}
+	if len(ring.sent) != 2 || string(ring.sent[0]) != "kept" || string(ring.sent[1]) != "waited" {
+		t.Errorf("sent %q, want [kept waited]", ring.sent)
 	}
 }
 
