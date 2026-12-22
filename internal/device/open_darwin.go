@@ -16,9 +16,13 @@ func createPlatformTUN(name string, mtu int) (wgtun.Device, error) {
 	return batched(wgtun.CreateTUN(name, mtu))
 }
 
-// batched returns dev as a batchTUN, unless err says it could not be opened.
+// batched returns dev as a batchTUN, which queues the packets of its batches, unless err says it could not be opened.
 func batched(dev wgtun.Device, err error) (wgtun.Device, error) {
 	if err != nil {
+		return nil, err
+	}
+	if err := queuePackets(dev.File()); err != nil {
+		dev.Close()
 		return nil, err
 	}
 	t, err := newBatchTUN(dev)
