@@ -24,8 +24,8 @@ const offset = 16
 // With queues, those of dev when it carries virtio-net headers, it reads the packets of each whole instead, as readVnet does;
 // a dev that reads one packet at a time is read ahead of the stack, as readAhead does.
 // The stack works on the packets of different flows in up to shards goroutines, as injector has it, which are done once it returns.
-func readPackets(dev wgtun.Device, queues []*os.File, ep *channel.Endpoint, shards int, sys *systemTCP, local func(netip.Addr) bool, write func([][]byte) error, logf func(format string, args ...any)) error {
-	in := newInjector(ep, shards)
+func readPackets(dev wgtun.Device, queues []*os.File, s *stack.Stack, ep *channel.Endpoint, shards int, sys *systemTCP, local func(netip.Addr) bool, write func([][]byte) error, logf func(format string, args ...any)) error {
+	in := newInjector(s, ep, shards)
 	defer in.close()
 	if len(queues) > 0 {
 		return readQueues(queues, in.inject, sys, logf)

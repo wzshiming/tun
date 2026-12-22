@@ -161,7 +161,7 @@ func Serve(ctx context.Context, dev wgtun.Device, handler netflow.Handler, opts 
 
 	readErr := make(chan error, 1)
 	var pumps sync.WaitGroup
-	pumps.Go(func() { readErr <- readPackets(dev, queues, ep, defaultShards(), sys, opts.Local, write, opts.logf) })
+	pumps.Go(func() { readErr <- readPackets(dev, queues, s, ep, defaultShards(), sys, opts.Local, write, opts.logf) })
 	pumps.Go(func() { writePackets(runCtx, dev, queues, ep, g.room.taken, write, opts.logf) })
 	select {
 	case <-ctx.Done():

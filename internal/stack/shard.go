@@ -24,6 +24,7 @@ func defaultShards() int { return min(runtime.GOMAXPROCS(0), maxShards) }
 // so that the stack works on the packets of many flows on as many processors, where the goroutine reading the device worked on them alone.
 // With one shard it hands them to the stack itself.
 type injector struct {
+	s      *stack.Stack
 	ep     *channel.Endpoint
 	shards []chan shardPacket
 	done   sync.WaitGroup
@@ -32,10 +33,13 @@ type injector struct {
 type shardPacket struct {
 	protocol tcpip.NetworkProtocolNumber
 	pkt      *stack.PacketBuffer
+	// syn is the connection a SYN asks for, nil for any other packet.
+	syn *stack.TransportEndpointID
 }
 
-func newInjector(ep *channel.Endpoint, shards int) *injector {
-	in := &injector{ep: ep}
+// newInjector returns an injector for s, whose link is ep.
+func newInjector(s *stack.Stack, ep *channel.Endpoint, shards int) *injector {
+	in := &injector{s: s, ep: ep}
 	if shards <= 1 {
 		return in
 	}
@@ -45,8 +49,7 @@ func newInjector(ep *channel.Endpoint, shards int) *injector {
 		in.shards[i] = queue
 		in.done.Go(func() {
 			for p := range queue {
-				ep.InjectInbound(p.protocol, p.pkt)
-				p.pkt.DecRef()
+				in.deliver(p)
 			}
 		})
 	}
@@ -66,11 +69,19 @@ func (in *injector) inject(packet []byte) {
 	}
 	pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(packet)})
 	if len(in.shards) == 0 {
-		in.ep.InjectInbound(protocol, pkt)
-		pkt.DecRef()
+		in.deliver(shardPacket{protocol, pkt, synOf(packet)})
 		return
 	}
-	in.shards[flowHash(packet)%uint32(len(in.shards))] <- shardPacket{protocol, pkt}
+	in.shards[flowHash(packet)%uint32(len(in.shards))] <- shardPacket{protocol, pkt, synOf(packet)}
+}
+
+// deliver hands p to the stack, and lets go of it.
+func (in *injector) deliver(p shardPacket) {
+	if p.syn != nil {
+		endTimeWait(in.s, p.protocol, *p.syn)
+	}
+	in.ep.InjectInbound(p.protocol, p.pkt)
+	p.pkt.DecRef()
 }
 
 // close has the stack take the packets still queued, and returns once it did; inject must not be called after.

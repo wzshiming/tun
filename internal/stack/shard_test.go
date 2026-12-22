@@ -67,7 +67,7 @@ func TestInjectorKeepsEachFlowInOrder(t *testing.T) {
 		ep := channel.New(1, testMTU, "")
 		d := &orderDispatcher{flows: map[uint32][]byte{}}
 		ep.Attach(d)
-		in := newInjector(ep, shards)
+		in := newInjector(nil, ep, shards)
 		target := netip.MustParseAddrPort("192.0.2.1:443")
 		const flows, each = 16, 200
 		for i := range each {
