@@ -287,3 +287,19 @@ func TestMixedSystemThatNeverAnswersResetsTheClient(t *testing.T) {
 		t.Fatal("the handler never returned from Accept")
 	}
 }
+
+// TestSystemConnTellsTheConnItRelays checks that the conn of a flow leads to the socket of the system, which a relay can splice, and still says the addresses of the flow.
+func TestSystemConnTellsTheConnItRelays(t *testing.T) {
+	socket, peer := net.Pipe()
+	defer peer.Close()
+	defer socket.Close()
+	local, remote := &net.TCPAddr{Port: 1}, &net.TCPAddr{Port: 2}
+	var conn net.Conn = &systemConn{Conn: socket, local: local, remote: remote}
+	relayed, ok := conn.(interface{ RelayConn() net.Conn })
+	if !ok || relayed.RelayConn() != socket {
+		t.Fatal("RelayConn does not return the socket")
+	}
+	if conn.LocalAddr() != local || conn.RemoteAddr() != remote {
+		t.Fatalf("addresses %v, %v; want %v, %v", conn.LocalAddr(), conn.RemoteAddr(), local, remote)
+	}
+}
