@@ -1,4 +1,4 @@
-// Package device is the open TUN of package tun, Device: Open opens and configures it in this process, and New makes one of a TUN a helper opened;
+// Package device is the open TUN of package tun, Device: Open opens and configures it in this process, and New makes one of a TUN another process opened;
 // either way its Reconfigure changes the configuration the TUN holds, and closing it undoes that configuration.
 package device
 
@@ -20,8 +20,8 @@ type Device struct {
 // Unwrap returns the device Device wraps, which the stack looks through for the queues of a multi-queue TUN.
 func (d *Device) Unwrap() wgtun.Device { return d.Device }
 
-// ErrNotElevated is the error of Open and Clean in a process without administrator privileges, which they need and do not prompt for; those of package tunhelper prompt.
-var ErrNotElevated = errors.New("tun: configuring the TUN needs administrator privileges; run as root/administrator, or use package github.com/wzshiming/tun/elevated, which prompts for them")
+// ErrNotElevated is the error of Open and Clean in a process without administrator privileges, which they need and do not prompt for.
+var ErrNotElevated = errors.New("tun: configuring the TUN needs administrator privileges; run as root/administrator, or open the TUN in a process that does")
 
 // ErrUnsupported reports a platform without TUN support.
 var ErrUnsupported = errors.ErrUnsupported

@@ -15,41 +15,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wzshiming/elevate"
-
 	"github.com/wzshiming/netflow/defaultroute"
 	"github.com/wzshiming/netflow/netset"
 	"github.com/wzshiming/tun"
 	"github.com/wzshiming/tun/bypass"
 	"github.com/wzshiming/tun/internal/privileged"
-	"github.com/wzshiming/tun/internal/privileged/launch"
 )
 
-// TestE2EHelper swaps launch.Launch, so it must not run in parallel.
-func TestE2EHelper(t *testing.T) {
+// TestE2ERootCaptured captures a few destinations alone and relays every kind of traffic to them.
+func TestE2ERootCaptured(t *testing.T) {
 	ttGate(t)
-	if privileged.IsElevated() {
-		t.Skip("runs unprivileged")
-	}
-	sudo, err := exec.LookPath("sudo")
-	if err != nil {
-		t.Skipf("starts its helper with sudo -n: %v", err)
-	}
-	probe, cancelProbe := context.WithTimeout(context.Background(), 10*time.Second)
-	err = exec.CommandContext(probe, sudo, "-n", "true").Run()
-	cancelProbe()
-	if err != nil {
-		t.Skipf("starts its helper with sudo -n, which needs passwordless sudo: %v", err)
-	}
-	prev := launch.Launch
-	t.Cleanup(func() { launch.Launch = prev })
-	launch.Launch = func(ctx context.Context, exe string, args []string) (elevate.Proc, error) {
-		cmd := exec.CommandContext(ctx, sudo, append([]string{"-n", exe}, args...)...)
-		cmd.Stderr = os.Stderr
-		if err := cmd.Start(); err != nil {
-			return nil, err
-		}
-		return ttExecProc{cmd}, nil
+	if !privileged.IsElevated() {
+		t.Skip("needs root")
 	}
 
 	// Routing these alone keeps the runner's own traffic off the TUN.

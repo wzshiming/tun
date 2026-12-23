@@ -7,20 +7,16 @@ import (
 	"errors"
 	"net"
 	"net/netip"
-	"os"
-	"os/exec"
 	"slices"
 	"testing"
 	"time"
 
-	"github.com/wzshiming/elevate"
 	"golang.org/x/sys/windows"
 	wgtun "golang.zx2c4.com/wireguard/tun"
 	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
 
 	"github.com/wzshiming/tun/bypass"
 	"github.com/wzshiming/tun/internal/privileged"
-	"github.com/wzshiming/tun/internal/privileged/launch"
 )
 
 // ttWinBypass keeps the runner's private networks off the TUN.
@@ -113,104 +109,4 @@ func TestE2EWindowsLocal(t *testing.T) {
 		_, err := net.InterfaceByName(dev.Interface)
 		return err != nil
 	}, dev.Interface+" to go away")
-}
-
-// ttWinHelperProc is an elevate.Proc that closes exited once the helper has exited.
-type ttWinHelperProc struct {
-	proc   elevate.Proc
-	exited chan struct{}
-}
-
-func (p *ttWinHelperProc) Wait() error {
-	defer close(p.exited)
-	return p.proc.Wait()
-}
-
-// ttWinHelperRecord makes Open take the helper path, launched through fake, so the test sees the helper exit.
-func ttWinHelperRecord(t *testing.T, fake func(context.Context, string, []string) (elevate.Proc, error)) <-chan struct{} {
-	t.Helper()
-	prevLaunch, prevElevated := launch.Launch, privileged.IsElevated
-	t.Cleanup(func() { launch.Launch, privileged.IsElevated = prevLaunch, prevElevated })
-	exited := make(chan struct{})
-	privileged.IsElevated = func() bool { return false }
-	launch.Launch = func(ctx context.Context, exe string, args []string) (elevate.Proc, error) {
-		proc, err := fake(ctx, exe, args)
-		if err != nil {
-			return nil, err
-		}
-		return &ttWinHelperProc{proc: proc, exited: exited}, nil
-	}
-	return exited
-}
-
-// TestE2EWindowsHelper swaps launch.Launch and privileged.IsElevated, so it must not run in parallel.
-func TestE2EWindowsHelper(t *testing.T) {
-	ttWinGate(t)
-	exited := ttWinHelperRecord(t, func(_ context.Context, exe string, args []string) (elevate.Proc, error) {
-		cmd := exec.Command(exe, args...)
-		cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
-		if err := cmd.Start(); err != nil {
-			return nil, err
-		}
-		return ttExecProc{cmd}, nil
-	})
-	ttWinHelperRun(t, exited)
-}
-
-// TestE2EWindowsHelperRunas swaps launch.Launch and privileged.IsElevated, so it must not run in parallel.
-func TestE2EWindowsHelperRunas(t *testing.T) {
-	ttWinGate(t)
-	if os.Getenv("TUN_E2E_RUNAS") != "1" {
-		t.Skip("set TUN_E2E_RUNAS=1 to launch the helper through ShellExecuteEx runas")
-	}
-	exited := ttWinHelperRecord(t, func(ctx context.Context, exe string, args []string) (elevate.Proc, error) {
-		return elevate.Launch(ctx, exe, args)
-	})
-	// A UAC prompt nobody answers must fail the test instead of hanging it.
-	guard := time.AfterFunc(2*time.Minute, func() { panic("TestE2EWindowsHelperRunas still running after 2 minutes; is a UAC prompt waiting?") })
-	defer guard.Stop()
-	ttWinHelperRun(t, exited)
-}
-
-// ttWinHelperRun opens the TUN through the helper, fetches https://1.1.1.1/ through it and checks the helper and its adapter go away on Close.
-func ttWinHelperRun(t *testing.T, exited <-chan struct{}) {
-	t.Helper()
-	cfg := ttConfig(ttWinBypass)
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-	dev := ttOpen(t, ctx, cfg)
-
-	var iface *net.Interface
-	ttWaitFor(t, 10*time.Second, func() bool {
-		var err error
-		iface, err = net.InterfaceByName(dev.Interface)
-		return err == nil
-	}, "adapter "+dev.Interface)
-	ttWaitFor(t, 10*time.Second, func() bool {
-		var idx uint32
-		err := windows.GetBestInterfaceEx(&windows.SockaddrInet4{Addr: [4]byte{1, 1, 1, 1}}, &idx)
-		return err == nil && int(idx) == iface.Index
-	}, "the best interface to 1.1.1.1 to be "+dev.Interface)
-
-	serveCtx, stop := context.WithCancel(ctx)
-	defer stop()
-	rec := &ttDialRecorder{base: bypass.NewDialer(dev.Routes)}
-	rec.logDialErrorsOnFailure(t)
-	errCh := ttServeDev(serveCtx, dev, cfg, rec)
-	if err := ttGet(t, "https://1.1.1.1/", 20*time.Second); err != nil {
-		t.Errorf("GET https://1.1.1.1/ through %s: %v", dev.Interface, err)
-	}
-	ttServedVia(t, rec)
-
-	ttWinStop(t, stop, errCh)
-	dev.Close()
-	select {
-	case <-exited:
-	case <-time.After(10 * time.Second):
-		t.Fatal("helper still running 10s after Close")
-	}
-	ttWaitFor(t, 10*time.Second, func() bool {
-		_, err := net.InterfaceByName(dev.Interface)
-		return err != nil
-	}, "adapter "+dev.Interface+" to go away")
 }

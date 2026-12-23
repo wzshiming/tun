@@ -1,6 +1,6 @@
 // Package netconf configures the network of a TUN: its addresses, MTU, routes and, on Linux, the policy rules that send traffic to them,
 // through the commands or the system API of each platform, and changes that configuration in place as Reconfigure of package tun does.
-// Config is the configuration of package tun, which converts to it, and what a helper is sent as JSON.
+// Config is the configuration of package tun, which converts to it.
 package netconf
 
 import (
@@ -16,7 +16,6 @@ import (
 )
 
 // Config is tun.Config, which converts to it, see there.
-// It is what Open sends the helper, as JSON.
 type Config struct {
 	Name      string         `json:"name"`
 	Addresses []netip.Prefix `json:"addresses"`

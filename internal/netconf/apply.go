@@ -10,10 +10,10 @@ import (
 
 // Held is what a TUN holds of its configuration: what Reconfigure changes.
 type Held struct {
-	Addresses []netip.Prefix `json:"addresses,omitempty"`
-	MTU       int            `json:"mtu"`
+	Addresses []netip.Prefix
+	MTU       int
 	// Installed are the routes in the TUN, as installRoutes gives them.
-	Installed []netip.Prefix `json:"installed,omitempty"`
+	Installed []netip.Prefix
 }
 
 // HeldOf returns what a TUN configured as cfg is, with warnings, holds: a family whose configuration only warned holds nothing, as far as Reconfigure goes.

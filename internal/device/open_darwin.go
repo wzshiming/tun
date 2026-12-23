@@ -33,7 +33,7 @@ func batched(dev wgtun.Device, err error) (wgtun.Device, error) {
 	return t, nil
 }
 
-// FromFiles makes the device of the TUN of files, the first, that a helper opened; utun has one queue, so it closes any other.
+// FromFiles makes the device of the TUN of files, the first, that another process opened; utun has one queue, so it closes any other.
 func FromFiles(files []*os.File) (wgtun.Device, error) {
 	if len(files) == 0 {
 		return nil, errors.New("no TUN descriptor")
@@ -41,6 +41,6 @@ func FromFiles(files []*os.File) (wgtun.Device, error) {
 	for _, f := range files[1:] {
 		f.Close()
 	}
-	// MTU 0 keeps the one the helper set; only root may change it.
+	// MTU 0 keeps the one the process that opened the TUN set; only root may change it.
 	return batched(wgtun.CreateTUNFromFile(files[0], 0))
 }
