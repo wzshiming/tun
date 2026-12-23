@@ -1,7 +1,7 @@
 // Package tun captures a machine's IP traffic into a TUN device, configured with the routes that take it there, and hands every TCP connection, UDP flow and ICMP echo session to a netflow.Handler as the flows of package github.com/wzshiming/netflow.
 //
 // Open opens and configures the device, which needs administrator privileges, and Serve serves its flows.
-// Package github.com/wzshiming/tun/elevated opens it from a process without them, prompting for them.
+// It never prompts for them: a program that is to serve the flows without them opens the device in a process of its own that has them and hands it over, see NewDevice.
 // A netflow.ServeMux dispatches the flows by network and destination to the handlers of its packages handler/tcp, handler/udp, handler/dns and handler/icmp, or to handlers of the caller.
 // The connections a handler opens have to stay off the TUN: package bypass opens them.
 // Rules of package github.com/wzshiming/netflow/rule, which tproxy takes as well, decide which flows the handler is handed, which are let through to their destination and which are refused, see Options.Rules.
@@ -25,14 +25,11 @@ import (
 	"github.com/wzshiming/tun/bypass"
 	"github.com/wzshiming/tun/internal/device"
 	"github.com/wzshiming/tun/internal/netconf"
-	"github.com/wzshiming/tun/internal/privileged"
 	"github.com/wzshiming/tun/internal/stack"
-	"github.com/wzshiming/tun/internal/tunhelper"
 	"github.com/wzshiming/tun/internal/unrouted"
 )
 
-// ErrNotElevated is the error of Open and Clean in a process without administrator privileges, which they need and do not prompt for:
-// the Open and Clean of package github.com/wzshiming/tun/elevated do.
+// ErrNotElevated is the error of Open and Clean in a process without administrator privileges, which they need and do not prompt for.
 var ErrNotElevated = device.ErrNotElevated
 
 // ErrUnsupported reports a platform without TUN support.
@@ -171,7 +168,7 @@ func (d *Device) Routes() netset.Prefixes {
 
 // Config returns the Config the TUN holds: the one it was opened with, but for its Addresses, MTU and Routes, which are those it holds now.
 // Its Routes are in their simplest form, less any that is exactly the subnet of an address; a family whose configuration only warned holds none of its addresses or routes.
-// Reconfigure takes it changed; the zero Config for a Device that Open did not return.
+// Reconfigure takes it changed; the zero Config for a Device that neither Open nor NewDevice returned.
 func (d *Device) Config() Config {
 	if d.dev == nil {
 		return Config{}
@@ -183,8 +180,7 @@ func (d *Device) Config() Config {
 // It goes about it so that what both configurations route stays in the TUN throughout: it sets the MTU, adds the new addresses, routes and rules, and then deletes the old ones.
 // Like Open, it fails, keeping what it changed so far, which Config reports, unless only an IPv6 step fails while IPv4 is configured, which it returns as a warning, leaving IPv6 out.
 // The MTU of the Device follows, and Serve with it.
-// A device of package elevated has its helper make the change; when the helper does not answer within ctx, Config keeps reporting what the TUN held before,
-// and the Linux and macOS helper takes no change any more.
+// A device of NewDevice has the process that opened the TUN make the change, see Handover.Reconfigure.
 func (d *Device) Reconfigure(ctx context.Context, cfg Config) (warnings []string, err error) {
 	if d.dev == nil {
 		return nil, errors.New("tun: the device was not opened by Open")
@@ -201,14 +197,7 @@ func fromDevice(d *device.Device) *Device {
 // It needs administrator privileges, root or an elevated process on Windows, and returns ErrNotElevated without them.
 // Closing the Device, or Serve, removes the TUN and its routes.
 func Open(ctx context.Context, cfg Config) (*Device, error) {
-	open := device.Open
-	// The Open of package elevated gives ctx how to launch a helper, which opens the TUN when the process does not have the privileges.
-	if start := privileged.StartOf(ctx); start != nil {
-		open = func(ctx context.Context, cfg netconf.Config) (*device.Device, error) {
-			return tunhelper.Open(ctx, cfg, start)
-		}
-	}
-	d, err := open(ctx, toNetconf(cfg))
+	d, err := device.Open(ctx, toNetconf(cfg))
 	if err != nil {
 		return nil, err
 	}
@@ -218,14 +207,10 @@ func Open(ctx context.Context, cfg Config) (*Device, error) {
 // Clean removes what a TUN of cfg left behind when its process was killed before it could undo it: on Linux the policy rules of cfg that no TUN uses any more, which needs administrator privileges, and returns ErrNotElevated without them;
 // elsewhere nothing, so Clean only checks cfg.
 //
-// Most of what Open configures lives as long as the TUN's descriptor: the system removes the interface with its addresses and routes once the last process holding it, the helper or this one, exits, however it exits.
+// Most of what Open configures lives as long as the TUN's descriptor: the system removes the interface with its addresses and routes once the last process holding it exits, however it exits.
 // What a killed run leaves is the policy rules of Linux, which belong to no interface, and they do no harm meanwhile: they send lookups to the TUN's own table, which is empty once its routes are gone, and the lookup goes on to main.
 // Clean is therefore tidying, not recovery; a crashed run leaves the traffic of the machine flowing as it did before Open.
 func Clean(ctx context.Context, cfg Config) error {
-	// The Clean of package elevated gives ctx how to launch a helper, as its Open does.
-	if start := privileged.StartOf(ctx); start != nil {
-		return tunhelper.Clean(ctx, toNetconf(cfg), start)
-	}
 	return device.Clean(ctx, toNetconf(cfg))
 }
 

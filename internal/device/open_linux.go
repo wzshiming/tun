@@ -115,7 +115,7 @@ func (d *multiQueueDevice) Close() error {
 	return d.Device.Close()
 }
 
-// FromFiles makes the device of the TUN whose queues files are, the first first, that a helper opened; it closes files.
+// FromFiles makes the device of the TUN whose queues files are, the first first, that another process opened; it closes files.
 func FromFiles(files []*os.File) (wgtun.Device, error) {
 	if len(files) == 0 {
 		return nil, errors.New("no TUN descriptor")

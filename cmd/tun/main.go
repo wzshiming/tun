@@ -24,7 +24,6 @@ import (
 	"github.com/wzshiming/netflow/rule"
 	"github.com/wzshiming/tun"
 	"github.com/wzshiming/tun/bypass"
-	"github.com/wzshiming/tun/elevated"
 	"github.com/wzshiming/tun/internal/peer"
 )
 
@@ -61,14 +60,6 @@ type settings struct {
 }
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == elevated.Command {
-		// A signal stops the helper as its parent closing the device does, removing the configuration of the TUN.
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
-		code := elevated.Helper(ctx, os.Args[2:])
-		stop()
-		os.Exit(code)
-	}
-
 	s := settings{tun: tun.DefaultConfig()}
 	cfg := &s.tun
 	var addrs addrList
@@ -159,12 +150,8 @@ func main() {
 	defer stop()
 
 	if err := run(ctx, s); err != nil {
-		if errors.Is(err, elevated.ErrDenied) {
-			fmt.Fprintln(os.Stderr, "tun: the privilege prompt was refused; accept it or run as root/administrator")
-		} else {
-			// The errors of package tun say "tun:" already, as those of package tproxy say "tproxy:".
-			fmt.Fprintln(os.Stderr, err)
-		}
+		// The errors of package tun say "tun:" already, as those of package tproxy say "tproxy:".
+		fmt.Fprintln(os.Stderr, err)
 		stop()
 		os.Exit(1)
 	}
@@ -183,13 +170,13 @@ func explain(w io.Writer, cfg tun.Config, opts tun.Options) error {
 func run(ctx context.Context, s settings) error {
 	cfg := s.tun
 	if s.clean {
-		if err := elevated.Clean(ctx, nil, cfg); err != nil {
+		if err := tun.Clean(ctx, cfg); err != nil {
 			return err
 		}
 		log.Printf("nothing of an earlier run is left")
 		return nil
 	}
-	dev, err := elevated.Open(ctx, nil, cfg)
+	dev, err := tun.Open(ctx, cfg)
 	if err != nil {
 		return err
 	}

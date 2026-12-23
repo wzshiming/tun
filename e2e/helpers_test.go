@@ -20,8 +20,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wzshiming/elevate"
-
 	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/handler/dns"
 	"github.com/wzshiming/netflow/handler/icmp"
@@ -29,7 +27,6 @@ import (
 	"github.com/wzshiming/netflow/handler/udp"
 	"github.com/wzshiming/netflow/netset"
 	"github.com/wzshiming/tun"
-	"github.com/wzshiming/tun/elevated"
 	"github.com/wzshiming/tun/internal/stack"
 )
 
@@ -61,17 +58,6 @@ func ttGate(t *testing.T) {
 	os.Unsetenv("WG_TUN_NAME_FILE")
 }
 
-// ttExecProc is an elevate.Proc for a helper started with exec, mapping a non-zero exit to *elevate.ExitError.
-type ttExecProc struct{ cmd *exec.Cmd }
-
-func (p ttExecProc) Wait() error {
-	err := p.cmd.Wait()
-	if ee, ok := errors.AsType[*exec.ExitError](err); ok {
-		return &elevate.ExitError{Code: ee.ExitCode()}
-	}
-	return err
-}
-
 // ttConfig is the TUN every e2e test opens, with the default routes, as cmd/tun gives by default, less bypass.
 func ttConfig(bypass []netip.Prefix) tun.Config {
 	addresses := ttPrefixes("198.18.0.1/30", "fd00:6a77:7761::1/64")
@@ -101,7 +87,7 @@ func ttWaitFor(t *testing.T, timeout time.Duration, cond func() bool, msg string
 // ttOpen opens cfg's TUN and fails t on an error; the TUN closes when t ends or after 3 minutes.
 func ttOpen(t *testing.T, ctx context.Context, cfg tun.Config) *tun.Device {
 	t.Helper()
-	dev, err := elevated.Open(ctx, nil, cfg)
+	dev, err := tun.Open(ctx, cfg)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

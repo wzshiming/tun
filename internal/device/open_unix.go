@@ -56,7 +56,7 @@ func OpenLocal(ctx context.Context, cfg netconf.Config) (*Device, error) {
 	return &Device{Device: ld, Interface: name, Warnings: warnings, live: l}, nil
 }
 
-// Files returns the queues of the TUN of dev, its File first, which a helper hands the process that launched it, for FromFiles.
+// Files returns the queues of the TUN of dev, its File first, which a process with the privileges hands one without them, for FromFiles.
 func Files(dev wgtun.Device) []*os.File {
 	files := []*os.File{dev.File()}
 	for d := dev; d != nil; {

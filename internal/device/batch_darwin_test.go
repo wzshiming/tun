@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
 	wgtun "golang.zx2c4.com/wireguard/tun"
 )
 
@@ -45,6 +46,31 @@ func ttBatchTUN(t *testing.T) (wgtun.Device, net.Conn) {
 	return dev, sender
 }
 
+// fionread is FIONREAD of sys/filio.h, which golang.org/x/sys/unix has not.
+const fionread = 0x4004667f
+
+// ttWaitQueued waits until file, a socket, has at least size bytes to read: the loopback interface delivers a datagram some time after the write of it returned.
+func ttWaitQueued(t *testing.T, file *os.File, size int) {
+	t.Helper()
+	conn, err := file.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		var queued int
+		var opErr error
+		if err := conn.Control(func(fd uintptr) { queued, opErr = unix.IoctlGetInt(int(fd), fionread) }); err != nil || opErr != nil {
+			t.Fatalf("read how much is queued: %v, %v", err, opErr)
+		}
+		if queued >= size {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d bytes queued after 5s, want %d", queued, size)
+		}
+	}
+}
+
 func TestBatchTUNReadsTheQueuedPacketsAtOnce(t *testing.T) {
 	dev, sender := ttBatchTUN(t)
 	const offset = 16
@@ -59,6 +85,11 @@ func TestBatchTUNReadsTheQueuedPacketsAtOnce(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		total := 0
+		for _, packet := range want {
+			total += familyLen + len(packet)
+		}
+		ttWaitQueued(t, dev.File(), total)
 		var got []string
 		reads := 0
 		for len(got) < len(want) {

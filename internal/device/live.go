@@ -14,10 +14,10 @@ import (
 )
 
 // Apply changes the configuration of a TUN from what it holds, now, to to, returning what it holds then, as far as it got on failure;
-// nil for a failure that leaves it unknown, as one in reaching a helper, which keeps what was known before.
+// nil for a failure that leaves it unknown, as one in reaching the process that holds the TUN, which keeps what was known before.
 type Apply func(ctx context.Context, now netconf.Held, to netconf.Config) (*netconf.Held, []string, error)
 
-// New returns the Device of the TUN dev, of interface name, which a helper opened as base, with warnings, and which holds h:
+// New returns the Device of the TUN dev, of interface name, which another process opened as base, with warnings, and which holds h:
 // its MTU is that of h, Reconfigure changes the TUN with apply, and closing it closes dev and then runs release, when set, once.
 func New(dev wgtun.Device, name string, warnings []string, base netconf.Config, h netconf.Held, release func() error, apply Apply) *Device {
 	ld := newLiveDevice(dev, h.MTU, release)
@@ -108,7 +108,7 @@ func (d *Device) Held() *netconf.Held {
 	return &h
 }
 
-// liveDevice is the TUN of a Device opened in this process or handed over by a helper: its MTU is the one the TUN holds, and its Events carry an EventMTUUpdate as that changes.
+// liveDevice is the TUN of a Device opened in this process or handed over by another process: its MTU is the one the TUN holds, and its Events carry an EventMTUUpdate as that changes.
 // Closing it closes the TUN and then runs release, when set, once.
 type liveDevice struct {
 	wgtun.Device
