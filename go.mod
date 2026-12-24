@@ -3,7 +3,7 @@ module github.com/wzshiming/tun
 go 1.27.3
 
 require (
-	github.com/wzshiming/netflow v0.0.0-20261224143014-2a0eaf8076b2
+	github.com/wzshiming/netflow v0.0.0-20261224143840-9388dad65948
 	github.com/wzshiming/netflow/defaultroute v0.0.0-20261215140056-bbbfe9f1d8b6
 	github.com/wzshiming/netflow/netset v0.0.0-20261215140056-bbbfe9f1d8b6
 	github.com/wzshiming/wintun v0.0.0-20261106175824-f7950ee936b8
