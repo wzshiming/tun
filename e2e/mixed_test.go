@@ -19,7 +19,7 @@ import (
 	"github.com/wzshiming/tun/internal/stack"
 )
 
-// TestE2ERootMixed serves the TCP of a TUN with the system's TCP and its UDP and ICMP with gVisor.
+// TestE2ERootMixed serves a TUN with StackMixed: its TCP with that of the system, its UDP directly.
 func TestE2ERootMixed(t *testing.T) {
 	ttGate(t)
 	if !privileged.IsElevated() {

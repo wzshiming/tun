@@ -104,7 +104,7 @@ func main() {
 	flag.IntVar(&s.serve.MaxICMPSessions, "max-icmp-sessions", 0, "most ICMP echo sessions live at once, the idlest ending for one more (0 means 1024, negative no limit)")
 	flag.IntVar(&s.serve.SessionQueueLen, "session-queue-len", 0, "most datagrams a UDP or ICMP echo session holds for its handler, one more arriving dropped (0 means 128)")
 	flag.IntVar(&s.serve.MaxTCPHandshakes, "max-tcp-handshakes", 0, "most TCP connections awaiting their target at once, the SYN of one more dropped (0 means 2048)")
-	flag.Func("stack", `what terminates TCP: "gvisor", a gVisor netstack, or "mixed", the system's TCP, with UDP and ICMP in gVisor (default "gvisor")`, func(v string) error {
+	flag.Func("stack", `what terminates TCP: "gvisor", a gVisor netstack, or "mixed", the system's TCP, with UDP handed over directly and ICMP in gVisor (default "gvisor")`, func(v string) error {
 		switch st := tun.Stack(v); st {
 		case tun.StackGVisor, tun.StackMixed:
 			s.serve.Stack = st

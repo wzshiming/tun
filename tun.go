@@ -220,7 +220,7 @@ type Stack = stack.Stack
 const (
 	// StackGVisor terminates every flow, TCP, UDP and ICMP, in a gVisor netstack.
 	StackGVisor = stack.StackGVisor
-	// StackMixed hands each TCP connection to the TCP of the system and terminates UDP and ICMP in the gVisor netstack.
+	// StackMixed hands each TCP connection to the TCP of the system, hands UDP datagrams to their sessions without a netstack, but for those only one can, such as fragments, and terminates ICMP in the gVisor netstack.
 	// The TCP of the system is faster, and its conns are those of package net, with the system's congestion control, buffers and offloads.
 	//
 	// Serve listens on the device's address of each family whose subnet holds another address, the peer: the one after the device's, or else the one before.

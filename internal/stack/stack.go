@@ -152,6 +152,8 @@ func Serve(ctx context.Context, dev wgtun.Device, handler netflow.Handler, opts 
 	}
 	var sys *systemTCP
 	if opts.Stack == StackMixed {
+		g.udpWriter = &udpWriter{ctx: runCtx, ep: ep, queues: queues, write: write, logf: opts.logf}
+		g.udpWriter.dev, _ = deviceAs[packetWriter](dev)
 		if sys, err = newSystemTCP(g, opts.Addresses, opts.maxTCPHandshakes(), write); err != nil {
 			s.Destroy()
 			dev.Close()
@@ -161,7 +163,9 @@ func Serve(ctx context.Context, dev wgtun.Device, handler netflow.Handler, opts 
 
 	readErr := make(chan error, 1)
 	var pumps sync.WaitGroup
-	pumps.Go(func() { readErr <- readPackets(dev, queues, s, ep, defaultShards(), sys, opts.Local, write, opts.logf) })
+	pumps.Go(func() {
+		readErr <- readPackets(dev, queues, s, ep, defaultShards(), g.directUDP, sys, opts.Local, write, opts.logf)
+	})
 	pumps.Go(func() { writePackets(runCtx, dev, queues, ep, g.room.taken, write, opts.logf) })
 	select {
 	case <-ctx.Done():
@@ -234,6 +238,8 @@ type gateway struct {
 	stopped bool
 	flows   sync.WaitGroup
 	udp     capture.Sessions[netip.AddrPort, struct{}] // by client endpoint
+	// udpWriter writes the datagrams of the udp sessions to their clients, nil without StackMixed, whose UDP alone passes the stack by.
+	udpWriter *udpWriter
 	// forwarder hands the TCP connections to forwardTCP, and syns keeps the SYNs of those it has in flight.
 	forwarder *tcp.Forwarder
 	syns      synQuotes

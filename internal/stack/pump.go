@@ -23,14 +23,22 @@ const offset = 16
 // A write that fails loses its batch, which logf reports once for the failures in a row.
 // With queues, those of dev when it carries virtio-net headers, it reads the packets of each whole instead, as readVnet does;
 // a dev that reads one packet at a time is read ahead of the stack, as readAhead does.
+// A packet that udp takes, told whether its checksums are checked, does not reach the stack, nor does it wait for another goroutine.
 // The stack works on the packets of different flows in up to shards goroutines, as injector has it, which are done once it returns.
-func readPackets(dev wgtun.Device, queues []*os.File, s *stack.Stack, ep *channel.Endpoint, shards int, sys *systemTCP, local func(netip.Addr) bool, write func([][]byte) error, logf func(format string, args ...any)) error {
+func readPackets(dev wgtun.Device, queues []*os.File, s *stack.Stack, ep *channel.Endpoint, shards int, udp func(packet []byte, checked bool) bool, sys *systemTCP, local func(netip.Addr) bool, write func([][]byte) error, logf func(format string, args ...any)) error {
 	in := newInjector(s, ep, shards)
 	defer in.close()
-	if len(queues) > 0 {
-		return readQueues(queues, in.inject, sys, logf)
+	inject := func(checked bool) func([]byte) {
+		return func(packet []byte) {
+			if !udp(packet, checked) {
+				in.inject(packet)
+			}
+		}
 	}
-	h := &packetHandler{inject: in.inject, sys: sys, local: local, write: write, logf: logf}
+	if len(queues) > 0 {
+		return readQueues(queues, inject(true), sys, logf)
+	}
+	h := &packetHandler{inject: inject(false), sys: sys, local: local, write: write, logf: logf}
 	if dev.BatchSize() == 1 {
 		return readAhead(dev, readAheadSlots, h)
 	}

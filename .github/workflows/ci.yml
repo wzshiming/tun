@@ -33,7 +33,7 @@ jobs:
         run: go vet ./...
       - name: Test
         run: go test ./... -race -count=1
-      - name: Test the stack's TCP with the mixed stack
+      - name: Test the mixed stack
         run: go test ./internal/stack -race -count=1
         env:
           STACK_TEST_STACK: mixed
@@ -44,6 +44,16 @@ jobs:
       - name: Test the stack writing each packet as it sends it
         run: go test ./internal/stack -race -count=1
         env:
+          STACK_TEST_DIRECT: 1
+      - name: Test the mixed stack reading a device one packet at a time
+        run: go test ./internal/stack -race -count=1
+        env:
+          STACK_TEST_STACK: mixed
+          STACK_TEST_BATCH: 1
+      - name: Test the mixed stack writing each packet as it sends it
+        run: go test ./internal/stack -race -count=1
+        env:
+          STACK_TEST_STACK: mixed
           STACK_TEST_DIRECT: 1
       - name: Build without cgo
         shell: bash

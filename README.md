@@ -17,7 +17,7 @@ Captures a machine's IP traffic into a TUN device for your program to serve flow
 | | TCP | UDP and ICMP |
 | --- | --- | --- |
 | `gvisor` (default) | gVisor netstack | gVisor netstack |
-| `mixed` | the system's TCP, through a listener on the TUN's address | gVisor netstack |
+| `mixed` | the system's TCP, through a listener on the TUN's address | UDP directly, ICMP in the gVisor netstack |
 
 `mixed` rewrites each TCP connection into one from a peer address of the TUN's subnet to its own listener, so the handler gets a conn of package `net` and the system's congestion control, buffers and offloads; the handler still answers each flow before the system sees its SYN.
 A family whose subnet has no address besides the TUN's own, a /32 or /128, stays on gVisor.
@@ -30,6 +30,9 @@ Both stacks also cut the per-packet work of bulk TCP:
 - Everywhere, gVisor works on the packets it reads on up to 8 goroutines, one a processor, each taking the flows that hash to it in order: a TCP flow by its addresses and ports, a UDP session by its client's address and port.
 - A gVisor TCP connection's receive buffer grows with its rate and round trip up to 8 MiB, past gVisor's 4 MiB, for clients some milliseconds away.
 - On Windows, the connections `mixed` hands to the system have a 1 MiB receive buffer: Windows' receive window auto-tuning otherwise holds their window at 128 or 256 KiB, which halves a single upload at random. Their send buffer is 1 MiB too, so that a relay reads on while the client takes what it wrote.
+
+With `mixed`, a UDP datagram does not pass through gVisor on its way in or out: the goroutine that reads it from the TUN hands it to its session, and the one that sends a reply writes it to the TUN, both in a packet of its own.
+gVisor takes what is left: the datagrams that come in fragments, behind IPv4 options or IPv6 extension headers, or to multicast addresses, and the replies over the MTU, which it fragments, with those after them of their session, which keeps them in order.
 
 ## License
 
