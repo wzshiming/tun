@@ -49,9 +49,14 @@ func (e directEndpoint) WritePackets(pkts stack.PacketBufferList) (int, tcpip.Er
 			continue
 		}
 		err := e.dev.WritePacket(pkt.AsSlices())
-		if failed := err != nil; e.failing.Load() != failed && e.failing.Swap(failed) != failed && failed && e.ctx.Err() == nil {
-			e.logf("failed to write a packet to the device, which is lost: %v", err)
-		}
+		logWriteFailure(e.ctx, e.failing, e.logf, err)
 	}
 	return pkts.Len(), nil
+}
+
+// logWriteFailure has logf report err, unless nil, of the write of a packet to the device, once for the failures in a row, which failing tells, and not once ctx ended, as the device is closed under the write then.
+func logWriteFailure(ctx context.Context, failing *atomic.Bool, logf func(format string, args ...any), err error) {
+	if failed := err != nil; failing.Load() != failed && failing.Swap(failed) != failed && failed && ctx.Err() == nil {
+		logf("failed to write a packet to the device, which is lost: %v", err)
+	}
 }

@@ -26,7 +26,7 @@ type Stack string
 const (
 	// StackGVisor terminates every flow in the gVisor netstack; it is what the empty Stack means.
 	StackGVisor Stack = "gvisor"
-	// StackMixed hands TCP to the TCP of the system and terminates UDP and ICMP in the gVisor netstack.
+	// StackMixed hands TCP to the TCP of the system, hands UDP to its sessions directly, as directUDP has it, and terminates ICMP in the gVisor netstack.
 	StackMixed Stack = "mixed"
 )
 
