@@ -38,7 +38,7 @@ func (g *gateway) handleUDP(id stack.TransportEndpointID, pkt *stack.PacketBuffe
 
 // receiveUDP queues a copy of the payload of datagram, a valid one from client to target, on the session of client, starting the session and its flow if none is live.
 func (g *gateway) receiveUDP(netProto tcpip.NetworkProtocolNumber, client, target netip.AddrPort, datagram header.UDP) {
-	d := capture.Datagram{Payload: bytes.Clone(datagram.Payload()), Target: target}
+	d := capture.NewDatagram(datagram.Payload(), target)
 	receive(g, &g.udp, client, d, "udp", target, client, func(c *capture.Session, routes *routeCache) (net.Conn, []byte) {
 		quoted := quote(netProto, header.UDPProtocolNumber, client.Addr(), target.Addr(), datagram)
 		reply := udpReply{session: c, routes: routes, netProto: netProto, client: client, direct: g.udpWriter, hash: flowHash(quoted), stacked: new(atomic.Bool)}
