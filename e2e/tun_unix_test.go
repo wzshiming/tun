@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"os/exec"
 	"runtime"
 	"slices"
 	"strings"
@@ -240,31 +239,4 @@ func ttTeardown(t *testing.T, cancel context.CancelFunc, errCh <-chan error, dev
 		_, err := net.InterfaceByName(dev.Interface)
 		return err != nil && ttRouteDev(t, "1.1.1.1") != dev.Interface
 	}, dev.Interface+" and its route to 1.1.1.1 to go away")
-}
-
-// ttPingOK reports whether ip answers one ICMP echo within a few seconds.
-func ttPingOK(t *testing.T, ip string) bool {
-	t.Helper()
-	name, args := "ping", []string{"-c", "1", "-W", "3", ip}
-	switch v6 := netip.MustParseAddr(ip).Is6(); {
-	case runtime.GOOS == "darwin" && v6:
-		// ping6 has no timeout flag; the context bounds it.
-		name, args = "ping6", []string{"-c", "1", ip}
-	case runtime.GOOS == "darwin":
-		args = []string{"-c", "1", "-t", "3", ip}
-	case v6:
-		args = []string{"-6", "-c", "1", "-W", "3", ip}
-	}
-	path, err := exec.LookPath(name)
-	if err != nil {
-		t.Logf("look up %s: %v", name, err)
-		return false
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, path, args...).CombinedOutput()
-	if err != nil {
-		t.Logf("%s %q: %v\n%s", path, args, err, out)
-	}
-	return err == nil
 }

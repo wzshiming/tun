@@ -26,7 +26,7 @@ func TestE2ERootMixed(t *testing.T) {
 		t.Skip("needs root or an elevated process")
 	}
 	// Routing these alone keeps the runner's own traffic off the TUN.
-	captured := ttPrefixes("1.1.1.1/32", "2606:4700:4700::1111/128", netip.PrefixFrom(ttUDPEchoTarget.Addr(), 32).String())
+	captured := ttPrefixes("1.1.1.1/32", "2606:4700:4700::1111/128", netip.PrefixFrom(ttUDPEchoTarget.Addr(), 32).String(), netip.PrefixFrom(ttUDP6EchoTarget.Addr(), 128).String())
 	cfg := ttConfig(nil)
 	cfg.Routes = captured
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -49,12 +49,17 @@ func TestE2ERootMixed(t *testing.T) {
 		"1.1.1.1:8080":                echo,
 		"[2606:4700:4700::1111]:8080": echo,
 		ttUDPEchoTarget.String():      ttServeUDPEcho(t),
+		ttUDP6EchoTarget.String():     ttServeUDPEcho(t),
 	}}
 	rec.logDialErrorsOnFailure(t)
 	mux := netflow.NewServeMux()
 	mux.Handle("tcp", ":7", netflow.RejectHandler())
 	mux.Handle("tcp", "", &tcp.Handler{DialContext: rec.DialContext})
-	mux.Handle("udp", "198.51.100.0/24", &udp.Handler{DialContext: rec.DialContext, ListenPacket: rec.ListenPacket})
+	// Nothing but Serve answers at the targets, whose prefixes are for documentation.
+	for _, target := range []netip.AddrPort{ttUDPEchoTarget, ttUDP6EchoTarget} {
+		mux.Handle("udp", target.Addr().String(), &udp.Handler{DialContext: rec.DialContext, ListenPacket: rec.ListenPacket})
+		mux.Handle("icmp", target.Addr().String(), icmp.Echo{})
+	}
 	for _, address := range cfg.Addresses {
 		mux.Handle("icmp", address.Addr().String(), icmp.Echo{})
 	}
@@ -106,6 +111,33 @@ func TestE2ERootMixed(t *testing.T) {
 		}
 		defer conn.Close()
 		ttConeEchoFrom(t, conn, ttUDPEchoTarget)
+		rec.wantDial(t, "udp", ttUDPEchoTarget.String(), "198.18.0.1")
+	})
+	t.Run("udp6 relayed", func(t *testing.T) {
+		if !v6 {
+			t.Skip("no IPv6 on the TUN")
+		}
+		conn, err := net.ListenUDP("udp6", nil)
+		if err != nil {
+			t.Fatalf("listen udp6: %v", err)
+		}
+		defer conn.Close()
+		ttConeEchoFrom(t, conn, ttUDP6EchoTarget)
+		rec.wantDial(t, "udp", ttUDP6EchoTarget.String(), "fd00:6a77:7761::1")
+	})
+	// The TUN's own addresses would not do: Linux and Windows answer for those without the TUN.
+	t.Run("ping4", func(t *testing.T) {
+		if ip := ttUDPEchoTarget.Addr().String(); !ttPingOK(t, ip) {
+			t.Errorf("ping %s got no reply", ip)
+		}
+	})
+	t.Run("ping6", func(t *testing.T) {
+		if !v6 {
+			t.Skip("no IPv6 on the TUN")
+		}
+		if ip := ttUDP6EchoTarget.Addr().String(); !ttPingOK(t, ip) {
+			t.Errorf("ping %s got no reply", ip)
+		}
 	})
 
 	cancel()

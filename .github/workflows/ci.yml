@@ -120,7 +120,7 @@ jobs:
         shell: bash
         run: |
           sudo -n env TUN_E2E=1 "$RUNNER_TEMP/tun-e2e.test" -test.v -test.timeout 6m | tee "$RUNNER_TEMP/tun-e2e-root.log"
-          tests="TestE2ERoot TestE2ERootCaptured TestE2ERootMixed TestE2EBypassBindsUDPToIPv4DefaultInterface"
+          tests="TestE2ERoot TestE2ERootCaptured TestE2ERootMixed TestE2ERootMixed/udp6_relayed TestE2ERootMixed/ping4 TestE2ERootMixed/ping6 TestE2EBypassBindsUDPToIPv4DefaultInterface"
           if [ "$RUNNER_OS" = Linux ]; then tests="$tests TestE2ERootBypassFollowsPolicyRouting TestE2ERootBypassWatchFollowsDefaultRouteChange TestE2ERootStrictRPFilter TestE2ERootQueues"; fi
           if [ "$RUNNER_OS" = macOS ]; then tests="$tests TestE2ERootBatch"; fi
           for t in $tests; do
@@ -132,6 +132,7 @@ jobs:
         run: |
           TUN_E2E=1 "$RUNNER_TEMP/tun-e2e.test.exe" -test.v -test.timeout 6m | tee "$RUNNER_TEMP/tun-e2e.log"
           for t in TestE2EWindowsLocal TestE2ERootMixed \
+            TestE2ERootMixed/udp6_relayed TestE2ERootMixed/ping4 TestE2ERootMixed/ping6 \
             TestE2EBypassDefaultInterfaceIsUpAndNotLoopback TestE2EBypassBindsUDPToIPv4DefaultInterface; do
             grep -qF -- "--- PASS: $t (" "$RUNNER_TEMP/tun-e2e.log" || { echo "$t did not pass"; exit 1; }
           done
