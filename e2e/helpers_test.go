@@ -42,6 +42,9 @@ func ttCaptureLabFunc() netset.Prefixes { return ttCaptureLab }
 // ttUDPEchoTarget is a TEST-NET-2 destination whose prefix ttServeDev relays, which tests redirect to a loopback echo server.
 var ttUDPEchoTarget = netip.MustParseAddrPort("198.51.100.1:5000")
 
+// ttUDP6EchoTarget is the same for IPv6, in its documentation prefix.
+var ttUDP6EchoTarget = netip.MustParseAddrPort("[2001:db8::1]:5000")
+
 // ttConeSecondTarget is a second echo target on ttUDPEchoTarget's port, and ttConeInjectedSource a source the client never sends to.
 var (
 	ttConeSecondTarget   = netip.MustParseAddrPort("198.51.100.2:5000")
@@ -647,4 +650,35 @@ func ttLocalConnect(t *testing.T, ip string) {
 	case <-time.After(5 * time.Second):
 		t.Errorf("the listener on %s accepted nothing", ln.Addr())
 	}
+}
+
+// ttPingOK reports whether ip answers one ICMP echo within a few seconds.
+func ttPingOK(t *testing.T, ip string) bool {
+	t.Helper()
+	name, args := "ping", []string{"-c", "1", "-W", "3", ip}
+	switch v6 := netip.MustParseAddr(ip).Is6(); {
+	case runtime.GOOS == "windows":
+		args = []string{"-n", "1", "-w", "3000", ip}
+	case runtime.GOOS == "darwin" && v6:
+		// ping6 has no timeout flag; the context bounds it.
+		name, args = "ping6", []string{"-c", "1", ip}
+	case runtime.GOOS == "darwin":
+		args = []string{"-c", "1", "-t", "3", ip}
+	case v6:
+		args = []string{"-6", "-c", "1", "-W", "3", ip}
+	}
+	path, err := exec.LookPath(name)
+	if err != nil {
+		t.Logf("look up %s: %v", name, err)
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, path, args...).CombinedOutput()
+	// ping of Windows succeeds on an ICMP error too, only an echo reply has a time.
+	ok := err == nil && (runtime.GOOS != "windows" || bytes.Contains(out, []byte("time=")) || bytes.Contains(out, []byte("time<")))
+	if !ok {
+		t.Logf("%s %q: %v\n%s", path, args, err, out)
+	}
+	return ok
 }
