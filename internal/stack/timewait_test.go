@@ -18,7 +18,7 @@ func TestTCPClientPortIsTakenAgainInTimeWait(t *testing.T) {
 		for name, seq := range map[string]uint32{"newer sequence": 1 << 31, "older sequence": 0} {
 			t.Run(target+" "+name, func(t *testing.T) {
 				clients := make(chan netip.AddrPort, 16)
-				// The TIME-WAIT of StackMixed is the system's.
+				// The TIME-WAIT of StackMixed and StackSystem is the system's.
 				env := testServeWith(t, Options{Stack: StackGVisor}, netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
 					clients <- netip.MustParseAddrPort(f.Client().String())
 					if conn, err := netflow.Accept(f); err == nil {

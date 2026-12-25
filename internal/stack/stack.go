@@ -96,7 +96,7 @@ func (o Options) keepAliveInterval() time.Duration {
 // Before returning it closes the conns still accepted and waits for every ServeFlow to return.
 func Serve(ctx context.Context, dev wgtun.Device, handler netflow.Handler, opts Options) error {
 	switch opts.Stack {
-	case "", StackGVisor, StackMixed:
+	case "", StackGVisor, StackMixed, StackSystem:
 	default:
 		dev.Close()
 		return fmt.Errorf("stack: unknown stack %q", opts.Stack)
@@ -150,10 +150,12 @@ func Serve(ctx context.Context, dev wgtun.Device, handler netflow.Handler, opts 
 		_, err := dev.Write(bufs, offset)
 		return err
 	}
-	var sys *systemTCP
-	if opts.Stack == StackMixed {
+	if opts.Stack == StackSystem {
 		g.udpWriter = &udpWriter{ctx: runCtx, ep: ep, queues: queues, write: write, logf: opts.logf}
 		g.udpWriter.dev, _ = deviceAs[packetWriter](dev)
+	}
+	var sys *systemTCP
+	if opts.Stack == StackMixed || opts.Stack == StackSystem {
 		if sys, err = newSystemTCP(g, opts.Addresses, opts.maxTCPHandshakes(), write); err != nil {
 			s.Destroy()
 			dev.Close()
@@ -238,7 +240,7 @@ type gateway struct {
 	stopped bool
 	flows   sync.WaitGroup
 	udp     capture.Sessions[netip.AddrPort, struct{}] // by client endpoint
-	// udpWriter writes the datagrams of the udp sessions to their clients, nil without StackMixed, whose UDP alone passes the stack by.
+	// udpWriter writes the datagrams of the udp sessions to their clients, nil without StackSystem, whose UDP alone passes the stack by.
 	udpWriter *udpWriter
 	// forwarder hands the TCP connections to forwardTCP, and syns keeps the SYNs of those it has in flight.
 	forwarder *tcp.Forwarder

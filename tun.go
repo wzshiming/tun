@@ -214,13 +214,13 @@ func Clean(ctx context.Context, cfg Config) error {
 	return device.Clean(ctx, toNetconf(cfg))
 }
 
-// Stack chooses what terminates the TCP connections of Serve.
+// Stack chooses what terminates the flows of Serve.
 type Stack = stack.Stack
 
 const (
 	// StackGVisor terminates every flow, TCP, UDP and ICMP, in a gVisor netstack.
 	StackGVisor = stack.StackGVisor
-	// StackMixed hands each TCP connection to the TCP of the system, hands UDP datagrams to their sessions without a netstack, but for those only one can, such as fragments, and terminates ICMP in the gVisor netstack.
+	// StackMixed hands each TCP connection to the TCP of the system and terminates UDP and ICMP in the gVisor netstack.
 	// The TCP of the system is faster, and its conns are those of package net, with the system's congestion control, buffers and offloads.
 	//
 	// Serve listens on the device's address of each family whose subnet holds another address, the peer: the one after the device's, or else the one before.
@@ -232,6 +232,9 @@ const (
 	// Serve keeps the addresses it started with: Reconfigure changing them leaves the TCP of the new ones unserved.
 	// On Windows, Open adds a firewall rule that lets TCP in from the peer of each address to the address, which closing the Device removes, and Reconfigure follows.
 	StackMixed = stack.StackMixed
+	// StackSystem hands each TCP connection to the TCP of the system, with all StackMixed says of it, and UDP datagrams to their sessions without a netstack.
+	// The gVisor netstack takes what is left: ICMP, the UDP datagrams only a netstack can serve, such as fragments, and the TCP StackMixed leaves to it.
+	StackSystem = stack.StackSystem
 )
 
 // Options tunes Serve.
@@ -255,9 +258,9 @@ type Options struct {
 	MaxTCPHandshakes int
 	// LinkQueueLen is how many packets the stack holds for the device to write; a packet beyond it is dropped. 0 means 1024.
 	LinkQueueLen int
-	// Stack chooses what terminates the TCP connections: StackGVisor, which the empty Stack means, or StackMixed.
+	// Stack chooses what terminates the flows: StackGVisor, which the empty Stack means, StackMixed or StackSystem.
 	Stack Stack
-	// Addresses are the device's own addresses with their subnets, which StackMixed needs; nil takes those the *Device of Open holds when Serve starts.
+	// Addresses are the device's own addresses with their subnets, which StackMixed and StackSystem need; nil takes those the *Device of Open holds when Serve starts.
 	Addresses []netip.Prefix
 	// Local reports whether an address is one of the device's own: Serve writes a packet it reads to one back to the device, for the machine to take,
 	// as macOS, which routes the address of a point-to-point interface through the interface, sends what the machine sends to its own address into the TUN.
@@ -298,7 +301,7 @@ type Options struct {
 // such as the descriptor of Android's VpnService or of a network namespace, which wireguard-go's CreateUnmonitoredTUNFromFD takes.
 func Serve(ctx context.Context, d wgtun.Device, handler netflow.Handler, opts Options) error {
 	dev, isDevice := d.(*Device)
-	if opts.Stack == StackMixed && opts.Addresses == nil && isDevice {
+	if (opts.Stack == StackMixed || opts.Stack == StackSystem) && opts.Addresses == nil && isDevice {
 		opts.Addresses = dev.Config().Addresses
 	}
 	if len(opts.Rules) != 0 || opts.Matcher != nil {

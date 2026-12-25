@@ -1,4 +1,4 @@
-// Package peer picks the peer of a TUN's address: another address of its subnet, which the TUN routes, for the mixed stack to rewrite the system's TCP to and from.
+// Package peer picks the peer of a TUN's address: another address of its subnet, which the TUN routes, for the mixed and system stacks to rewrite the system's TCP to and from.
 package peer
 
 import "net/netip"

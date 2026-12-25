@@ -245,13 +245,13 @@ func TestUDPWriterReportsFailuresInARowOnce(t *testing.T) {
 	}
 }
 
-func TestDirectUDPTakesDatagramsOnlyWithAHandlerAndStackMixed(t *testing.T) {
+func TestDirectUDPTakesDatagramsOnlyWithAHandlerAndStackSystem(t *testing.T) {
 	packet := testUDPPacket(netip.MustParseAddrPort("10.0.0.2:1"), netip.MustParseAddrPort("192.0.2.1:2"), "x", false)
 	if (&gateway{udpWriter: &udpWriter{}}).directUDP(packet, false) {
 		t.Error("took a datagram without a handler for it")
 	}
 	if (&gateway{handler: testSink}).directUDP(packet, false) {
-		t.Error("took a datagram without a udpWriter, which only StackMixed has")
+		t.Error("took a datagram without a udpWriter, which only StackSystem has")
 	}
 	g := &gateway{ctx: t.Context(), handler: testSink, udpWriter: &udpWriter{}}
 	if !g.directUDP(packet, false) {
@@ -261,10 +261,39 @@ func TestDirectUDPTakesDatagramsOnlyWithAHandlerAndStackMixed(t *testing.T) {
 	g.flows.Wait()
 }
 
+// TestOnlyStackSystemCarriesUDPPastTheStack tells the packets of a udpWriter, whose identifications count up from 1, from those of the stack, whose are random.
+func TestOnlyStackSystemCarriesUDPPastTheStack(t *testing.T) {
+	for _, tt := range []struct {
+		stack  Stack
+		direct bool
+	}{
+		{StackGVisor, false},
+		{StackMixed, false},
+		{StackSystem, true},
+	} {
+		t.Run(string(tt.stack), func(t *testing.T) {
+			env := testServeWith(t, Options{Stack: tt.stack}, testEcho)
+			conn := env.dialUDP(t, "192.0.2.1:53")
+			defer conn.Close()
+			direct := true
+			var ids []uint32
+			for i := range uint32(3) {
+				testDeliver(t, conn, conn, "x")
+				id := env.dev.lastUDPID.Load()
+				ids = append(ids, id)
+				direct = direct && id == i+1
+			}
+			if direct != tt.direct {
+				t.Errorf("the replies have the identifications %d, want those of a udpWriter: %v", ids, tt.direct)
+			}
+		})
+	}
+}
+
 // TestUDPRepliesKeepTheirOrderAcrossTheMTU has a handler send datagrams over and under the MTU in turn, which take different ways to the device.
 func TestUDPRepliesKeepTheirOrderAcrossTheMTU(t *testing.T) {
 	const replies = 100
-	env := testServeWith(t, Options{Stack: StackMixed}, netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
+	env := testServeWith(t, Options{Stack: StackSystem}, netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
 		conn, err := netflow.Accept(f)
 		if err != nil {
 			return

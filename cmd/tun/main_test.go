@@ -260,7 +260,7 @@ func TestMainHasTheGUIDFlagOnWindowsAlone(t *testing.T) {
 }
 
 func TestMainAcceptsTheStackFlag(t *testing.T) {
-	for _, arg := range []string{"-stack=gvisor", "-stack=mixed"} {
+	for _, arg := range []string{"-stack=gvisor", "-stack=mixed", "-stack=system"} {
 		if code, stderr := testRunMain(t, arg); code != testStopExitCode {
 			t.Errorf("main %s exited %d with stderr %q, want the flag accepted", arg, code, stderr)
 		}

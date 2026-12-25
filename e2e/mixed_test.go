@@ -15,12 +15,18 @@ import (
 	"github.com/wzshiming/netflow/handler/icmp"
 	"github.com/wzshiming/netflow/handler/tcp"
 	"github.com/wzshiming/netflow/handler/udp"
+	"github.com/wzshiming/tun"
 	"github.com/wzshiming/tun/internal/privileged"
-	"github.com/wzshiming/tun/internal/stack"
 )
 
-// TestE2ERootMixed serves a TUN with StackMixed: its TCP with that of the system, its UDP directly.
-func TestE2ERootMixed(t *testing.T) {
+// TestE2ERootMixed serves a TUN with StackMixed: its TCP with that of the system, its UDP with gVisor.
+func TestE2ERootMixed(t *testing.T) { ttSystemTCP(t, tun.StackMixed) }
+
+// TestE2ERootSystem serves a TUN with StackSystem: its TCP with that of the system, its UDP directly.
+func TestE2ERootSystem(t *testing.T) { ttSystemTCP(t, tun.StackSystem) }
+
+// ttSystemTCP serves a TUN with st, a stack that hands TCP to the system, which takes the addresses from the device.
+func ttSystemTCP(t *testing.T, st tun.Stack) {
 	ttGate(t)
 	if !privileged.IsElevated() {
 		t.Skip("needs root or an elevated process")
@@ -40,7 +46,7 @@ func TestE2ERootMixed(t *testing.T) {
 	ttWaitFor(t, 10*time.Second, func() bool { return ttIfaceHas(dev.Interface, "198.18.0.1") }, dev.Interface+" to hold 198.18.0.1")
 	t.Cleanup(func() {
 		if t.Failed() {
-			ttLogMixedState(t)
+			ttLogSystemTCPState(t)
 		}
 	})
 
@@ -60,7 +66,7 @@ func TestE2ERootMixed(t *testing.T) {
 	}
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- stack.Serve(ctx, dev, mux, stack.Options{MTU: cfg.MTU, Stack: stack.StackMixed, Addresses: dev.Config().Addresses})
+		errCh <- tun.Serve(ctx, dev, mux, tun.Options{MTU: cfg.MTU, Stack: st})
 	}()
 
 	t.Run("tcp4 echo", func(t *testing.T) { ttEchoVia(t, rec, "1.1.1.1:8080", "198.18.0.1") })
@@ -119,8 +125,8 @@ func TestE2ERootMixed(t *testing.T) {
 	}
 }
 
-// ttLogMixedState logs what decides whether the system's TCP reaches the mixed stack: the routes to the peers of the TUN's addresses, and the firewall of Windows.
-func ttLogMixedState(t *testing.T) {
+// ttLogSystemTCPState logs what decides whether the system's TCP is reached: the routes to the peers of the TUN's addresses, and the firewall of Windows.
+func ttLogSystemTCPState(t *testing.T) {
 	t.Helper()
 	var cmds [][]string
 	switch runtime.GOOS {
