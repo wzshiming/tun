@@ -14,7 +14,7 @@ import (
 )
 
 // directUDP hands the session of its client the datagram in packet, an IP packet read from the device, without the stack, which costs more than the rest of the datagram's way.
-// It reports false for a packet it leaves to the stack, whose handleUDP does the same with the datagram in it, if any: whatever parseUDP does not take, every packet without a handler, which the stack refuses, and every packet but with StackMixed.
+// It reports false for a packet it leaves to the stack, whose handleUDP does the same with the datagram in it, if any: whatever parseUDP does not take, every packet without a handler, which the stack refuses, and every packet but with StackSystem.
 // It runs on the goroutine that read the packet, so the datagrams of a client reach their session in the order that goroutine read them.
 func (g *gateway) directUDP(packet []byte, checked bool) bool {
 	if g.handler == nil || g.udpWriter == nil {

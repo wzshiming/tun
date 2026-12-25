@@ -37,6 +37,10 @@ jobs:
         run: go test ./internal/stack -race -count=1
         env:
           STACK_TEST_STACK: mixed
+      - name: Test the system stack
+        run: go test ./internal/stack -race -count=1
+        env:
+          STACK_TEST_STACK: system
       - name: Test the stack reading a device one packet at a time
         run: go test ./internal/stack -race -count=1
         env:
@@ -54,6 +58,16 @@ jobs:
         run: go test ./internal/stack -race -count=1
         env:
           STACK_TEST_STACK: mixed
+          STACK_TEST_DIRECT: 1
+      - name: Test the system stack reading a device one packet at a time
+        run: go test ./internal/stack -race -count=1
+        env:
+          STACK_TEST_STACK: system
+          STACK_TEST_BATCH: 1
+      - name: Test the system stack writing each packet as it sends it
+        run: go test ./internal/stack -race -count=1
+        env:
+          STACK_TEST_STACK: system
           STACK_TEST_DIRECT: 1
       - name: Build without cgo
         shell: bash
@@ -120,7 +134,7 @@ jobs:
         shell: bash
         run: |
           sudo -n env TUN_E2E=1 "$RUNNER_TEMP/tun-e2e.test" -test.v -test.timeout 6m | tee "$RUNNER_TEMP/tun-e2e-root.log"
-          tests="TestE2ERoot TestE2ERootCaptured TestE2ERootMixed TestE2EBypassBindsUDPToIPv4DefaultInterface"
+          tests="TestE2ERoot TestE2ERootCaptured TestE2ERootMixed TestE2ERootSystem TestE2EBypassBindsUDPToIPv4DefaultInterface"
           if [ "$RUNNER_OS" = Linux ]; then tests="$tests TestE2ERootBypassFollowsPolicyRouting TestE2ERootBypassWatchFollowsDefaultRouteChange TestE2ERootStrictRPFilter TestE2ERootQueues"; fi
           if [ "$RUNNER_OS" = macOS ]; then tests="$tests TestE2ERootBatch"; fi
           for t in $tests; do
@@ -131,7 +145,7 @@ jobs:
         shell: bash
         run: |
           TUN_E2E=1 "$RUNNER_TEMP/tun-e2e.test.exe" -test.v -test.timeout 6m | tee "$RUNNER_TEMP/tun-e2e.log"
-          for t in TestE2EWindowsLocal TestE2ERootMixed \
+          for t in TestE2EWindowsLocal TestE2ERootMixed TestE2ERootSystem \
             TestE2EBypassDefaultInterfaceIsUpAndNotLoopback TestE2EBypassBindsUDPToIPv4DefaultInterface; do
             grep -qF -- "--- PASS: $t (" "$RUNNER_TEMP/tun-e2e.log" || { echo "$t did not pass"; exit 1; }
           done

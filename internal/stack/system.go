@@ -20,14 +20,16 @@ import (
 	"github.com/wzshiming/tun/internal/peer"
 )
 
-// Stack chooses what terminates the TCP connections Serve captures.
+// Stack chooses what terminates the flows Serve captures.
 type Stack string
 
 const (
 	// StackGVisor terminates every flow in the gVisor netstack; it is what the empty Stack means.
 	StackGVisor Stack = "gvisor"
-	// StackMixed hands TCP to the TCP of the system, hands UDP to its sessions directly, as directUDP has it, and terminates ICMP in the gVisor netstack.
+	// StackMixed hands TCP to the TCP of the system and terminates UDP and ICMP in the gVisor netstack.
 	StackMixed Stack = "mixed"
+	// StackSystem hands TCP to the TCP of the system, as StackMixed does, hands UDP to its sessions directly, as directUDP has it, and leaves the rest, ICMP too, to the gVisor netstack.
+	StackSystem Stack = "system"
 )
 
 var (
@@ -135,7 +137,7 @@ func newSystemTCP(g *gateway, addresses []netip.Prefix, maxPending int, write fu
 			m.stop()
 			return nil, errors.Join(listenErrs...)
 		}
-		return nil, fmt.Errorf("stack: %s TCP needs an address whose subnet holds another address, got %v", StackMixed, addresses)
+		return nil, fmt.Errorf("stack: the system's TCP needs an address whose subnet holds another address, got %v", addresses)
 	}
 	for _, err := range listenErrs {
 		m.g.logf("%v; gVisor serves the TCP of its family", err)

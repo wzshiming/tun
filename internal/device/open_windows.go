@@ -34,7 +34,7 @@ func OpenLocal(ctx context.Context, cfg netconf.Config) (*Device, error) {
 		dev.Close()
 		return nil, err
 	}
-	// The rule only matters to the mixed stack, so failing to add it only warns.
+	// The rule only matters to the mixed and system stacks, so failing to add it only warns.
 	if err := netconf.AllowPeers(name, netconf.HeldOf(cfg, warnings).Addresses); err != nil {
 		warnings = append(warnings, fmt.Sprintf("firewall: %v", err))
 	}
