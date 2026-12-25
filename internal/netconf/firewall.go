@@ -7,11 +7,11 @@ import (
 	"github.com/wzshiming/tun/internal/peer"
 )
 
-// peerRuleName names the Windows firewall rule of the TUN name, which lets the mixed stack's TCP reach the system.
+// peerRuleName names the Windows firewall rule of the TUN name, which lets the TCP of the mixed and system stacks reach the system.
 func peerRuleName(name string) string { return "tun " + name + ": TCP from the peer" }
 
 // peerRuleArgs returns the netsh arguments that add the firewall rule of the TUN name with addresses: inbound TCP from the peer of each address, which package peer picks, to the address.
-// The mixed stack rewrites each TCP connection it hands the system into one from the peer, which the firewall of Windows blocks otherwise, the TUN's network being public.
+// The mixed and system stacks rewrite each TCP connection they hand the system into one from the peer, which the firewall of Windows blocks otherwise, the TUN's network being public.
 // It returns nil when no address has a peer.
 func peerRuleArgs(name string, addresses []netip.Prefix) []string {
 	var local, remote []string

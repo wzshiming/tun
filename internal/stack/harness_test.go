@@ -37,7 +37,7 @@ var (
 	testBatch   = testBatchOf(os.Getenv("STACK_TEST_BATCH"))
 	testClient4 = netip.MustParseAddr("10.0.0.2")
 	testClient6 = netip.MustParseAddr("fd00::2")
-	// testAddresses are the device's addresses of StackMixed: the client's, as a system's own sockets take those of the TUN.
+	// testAddresses are the device's addresses of StackMixed and StackSystem: the client's, as a system's own sockets take those of the TUN.
 	testAddresses = []netip.Prefix{netip.PrefixFrom(testClient4, 24), netip.PrefixFrom(testClient6, 64)}
 )
 
@@ -71,6 +71,8 @@ type fakeDevice struct {
 	severed atomic.Bool
 	// lastSeq is the sequence number of the client's last TCP packet.
 	lastSeq atomic.Uint32
+	// lastUDPID is the identification of the last IPv4 packet of UDP Serve wrote.
+	lastUDPID atomic.Uint32
 }
 
 func (d *fakeDevice) File() *os.File           { return nil }
@@ -120,6 +122,9 @@ func (d *fakeDevice) Write(bufs [][]byte, offset int) (int, error) {
 	for _, buf := range bufs {
 		if testIsUnreachable(buf[offset:]) {
 			d.unreachable.Add(1)
+		}
+		if ip := header.IPv4(buf[offset:]); header.IPVersion(ip) == header.IPv4Version && ip.TransportProtocol() == header.UDPProtocolNumber {
+			d.lastUDPID.Store(uint32(ip.ID()))
 		}
 		d.client.Write([][]byte{buf[offset:]}, 0)
 	}
@@ -270,7 +275,7 @@ func (d *fakeDevice) feedEvents(n int) (received *atomic.Int32, all <-chan struc
 
 func (d *fakeDevice) closedByServe() bool { return d.closeCalls.Load() > 0 }
 
-// testSystemListen returns the listen of StackMixed's system, which the client stack stands for; a test may swap it.
+// testSystemListen returns the listen of the system of StackMixed and StackSystem, which the client stack stands for; a test may swap it.
 var testSystemListen = func(client *netstack.Net) func(netip.AddrPort) (net.Listener, error) {
 	return func(addr netip.AddrPort) (net.Listener, error) { return client.ListenTCPAddrPort(addr) }
 }
@@ -345,7 +350,7 @@ func testServeWith(t testing.TB, opts Options, handler netflow.Handler) *testEnv
 		// STACK_TEST_STACK runs the tests that take the default with another stack.
 		opts.Stack = Stack(os.Getenv("STACK_TEST_STACK"))
 	}
-	if opts.Stack == StackMixed {
+	if opts.Stack == StackMixed || opts.Stack == StackSystem {
 		// The client stack stands for the system: its address is the device's, and it listens for the TCP Serve hands it.
 		if opts.Addresses == nil {
 			opts.Addresses = testAddresses

@@ -104,13 +104,13 @@ func main() {
 	flag.IntVar(&s.serve.MaxICMPSessions, "max-icmp-sessions", 0, "most ICMP echo sessions live at once, the idlest ending for one more (0 means 1024, negative no limit)")
 	flag.IntVar(&s.serve.SessionQueueLen, "session-queue-len", 0, "most datagrams a UDP or ICMP echo session holds for its handler, one more arriving dropped (0 means 128)")
 	flag.IntVar(&s.serve.MaxTCPHandshakes, "max-tcp-handshakes", 0, "most TCP connections awaiting their target at once, the SYN of one more dropped (0 means 2048)")
-	flag.Func("stack", `what terminates TCP: "gvisor", a gVisor netstack, or "mixed", the system's TCP, with UDP handed over directly and ICMP in gVisor (default "gvisor")`, func(v string) error {
+	flag.Func("stack", `what terminates the flows: "gvisor", a gVisor netstack, "mixed", the system's TCP, with UDP and ICMP in gVisor, or "system", the system's TCP, with UDP handed over directly and the rest in gVisor (default "gvisor")`, func(v string) error {
 		switch st := tun.Stack(v); st {
-		case tun.StackGVisor, tun.StackMixed:
+		case tun.StackGVisor, tun.StackMixed, tun.StackSystem:
 			s.serve.Stack = st
 			return nil
 		}
-		return fmt.Errorf("unknown stack %q, want gvisor or mixed", v)
+		return fmt.Errorf("unknown stack %q, want gvisor, mixed or system", v)
 	})
 	flag.IntVar(&s.serve.LinkQueueLen, "link-queue-len", 0, "most packets held for the device to write, one more dropped (0 means 1024)")
 	flag.BoolVar(&s.clean, "clean", false, "remove what an earlier run that was killed left behind, the policy rules of its -addr on Linux, and exit")

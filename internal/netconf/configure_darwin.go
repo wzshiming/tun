@@ -210,7 +210,7 @@ var hasScopedDefault = func(def gatewayRoute) bool {
 
 // peerSubnet returns the subnet of a4, an IPv4 address of the utun, unless it holds no peer.
 // A utun is point-to-point: macOS routes the destination of its address, which is the address itself so that the address reaches the TUN, and not its subnet,
-// which configure routes into the TUN apart, for the peer the mixed stack rewrites the system's TCP to and the rest of the subnet.
+// which configure routes into the TUN apart, for the peer the mixed and system stacks rewrite the system's TCP to and the rest of the subnet.
 func peerSubnet(a4 netip.Prefix) (netip.Prefix, bool) {
 	if !a4.IsValid() || !peer.Of(a4).IsValid() {
 		return netip.Prefix{}, false

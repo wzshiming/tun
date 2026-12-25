@@ -28,7 +28,7 @@ const (
 func keepAliveServe(t *testing.T) (*testEnv, <-chan net.Conn) {
 	t.Helper()
 	conns, release := make(chan net.Conn, 4), make(chan struct{})
-	// The keepalive of StackMixed is the system's, which the client stack standing in for it does not take.
+	// The keepalive of StackMixed and StackSystem is the system's, which the client stack standing in for it does not take.
 	opts := Options{KeepAliveIdle: testKeepAliveIdle, KeepAliveInterval: testKeepAliveInterval, Stack: StackGVisor}
 	env := testServeWith(t, opts, netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
 		if conn, err := netflow.Accept(f); err == nil {

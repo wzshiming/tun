@@ -126,11 +126,18 @@ func TestServeRefusesAnUnknownStack(t *testing.T) {
 	}
 }
 
-// testMixedConns serves StackMixed with addresses, the device's, and a handler that accepts each flow, echoes it and reports its conn.
-func testMixedConns(t *testing.T, addresses []netip.Prefix) (*testEnv, <-chan net.Conn) {
+// testSystemStacks runs test with each stack that hands TCP to the system.
+func testSystemStacks(t *testing.T, test func(t *testing.T, st Stack)) {
+	for _, st := range []Stack{StackMixed, StackSystem} {
+		t.Run(string(st), func(t *testing.T) { test(t, st) })
+	}
+}
+
+// testSystemConns serves st with addresses, the device's, and a handler that accepts each flow, echoes it and reports its conn.
+func testSystemConns(t *testing.T, st Stack, addresses []netip.Prefix) (*testEnv, <-chan net.Conn) {
 	t.Helper()
 	conns := make(chan net.Conn, 4)
-	env := testServeWith(t, Options{Stack: StackMixed, Addresses: addresses}, netflow.HandlerFunc(func(ctx context.Context, f netflow.Flow) {
+	env := testServeWith(t, Options{Stack: st, Addresses: addresses}, netflow.HandlerFunc(func(ctx context.Context, f netflow.Flow) {
 		if conn, err := netflow.Accept(f); err == nil {
 			conns <- conn
 			buf := make([]byte, 1024)
@@ -146,146 +153,158 @@ func testMixedConns(t *testing.T, addresses []netip.Prefix) (*testEnv, <-chan ne
 	return env, conns
 }
 
-func TestMixedServesTCPWithTheSystemsConn(t *testing.T) {
-	for _, target := range []string{"192.0.2.1:80", "[2001:db8::1]:443"} {
-		t.Run(target, func(t *testing.T) {
-			env, conns := testMixedConns(t, nil)
-			client := env.dialTCP(t, target)
-			defer client.Close()
-			testDeliver(t, client, client, "through the system")
-			var conn net.Conn
+func TestSystemTCPServesWithTheSystemsConn(t *testing.T) {
+	testSystemStacks(t, func(t *testing.T, st Stack) {
+		for _, target := range []string{"192.0.2.1:80", "[2001:db8::1]:443"} {
+			t.Run(target, func(t *testing.T) {
+				env, conns := testSystemConns(t, st, nil)
+				client := env.dialTCP(t, target)
+				defer client.Close()
+				testDeliver(t, client, client, "through the system")
+				var conn net.Conn
+				select {
+				case conn = <-conns:
+				case <-time.After(testWait):
+					t.Fatal("no conn reached the handler")
+				}
+				sc, ok := conn.(*systemConn)
+				if !ok {
+					t.Fatalf("handler's conn is %T, want the system's", conn)
+				}
+				if got := sc.LocalAddr().String(); got != target {
+					t.Errorf("conn LocalAddr = %s, want the target %s", got, target)
+				}
+				if got, want := sc.RemoteAddr().String(), client.LocalAddr().String(); got != want {
+					t.Errorf("conn RemoteAddr = %s, want the client %s", got, want)
+				}
+				// The system's own conn is from the peer of the device's address.
+				from, _ := netip.ParseAddrPort(sc.Conn.RemoteAddr().String())
+				want := peer.Of(testAddresses[0])
+				if netip.MustParseAddrPort(target).Addr().Is6() {
+					want = peer.Of(testAddresses[1])
+				}
+				if from.Addr() != want {
+					t.Errorf("system's conn is from %v, want the peer %v", from, want)
+				}
+			})
+		}
+	})
+}
+
+func TestSystemTCPLeavesAFamilyWithoutAPeerToGVisor(t *testing.T) {
+	testSystemStacks(t, func(t *testing.T, st Stack) {
+		env, conns := testSystemConns(t, st, []netip.Prefix{netip.PrefixFrom(testClient4, 32), netip.PrefixFrom(testClient6, 64)})
+		for _, tt := range []struct {
+			target string
+			system bool
+		}{
+			{"192.0.2.1:80", false},
+			{"[2001:db8::1]:443", true},
+		} {
+			client := env.dialTCP(t, tt.target)
+			testDeliver(t, client, client, "hello")
 			select {
-			case conn = <-conns:
+			case conn := <-conns:
+				if _, ok := conn.(*systemConn); ok != tt.system {
+					t.Errorf("handler's conn of %s is %T, want the system's: %v", tt.target, conn, tt.system)
+				}
 			case <-time.After(testWait):
-				t.Fatal("no conn reached the handler")
+				t.Fatalf("no conn of %s reached the handler", tt.target)
 			}
-			sc, ok := conn.(*systemConn)
-			if !ok {
-				t.Fatalf("handler's conn is %T, want the system's", conn)
-			}
-			if got := sc.LocalAddr().String(); got != target {
-				t.Errorf("conn LocalAddr = %s, want the target %s", got, target)
-			}
-			if got, want := sc.RemoteAddr().String(), client.LocalAddr().String(); got != want {
-				t.Errorf("conn RemoteAddr = %s, want the client %s", got, want)
-			}
-			// The system's own conn is from the peer of the device's address.
-			from, _ := netip.ParseAddrPort(sc.Conn.RemoteAddr().String())
-			want := peer.Of(testAddresses[0])
-			if netip.MustParseAddrPort(target).Addr().Is6() {
-				want = peer.Of(testAddresses[1])
-			}
-			if from.Addr() != want {
-				t.Errorf("system's conn is from %v, want the peer %v", from, want)
-			}
-		})
-	}
-}
-
-func TestMixedLeavesAFamilyWithoutAPeerToGVisor(t *testing.T) {
-	env, conns := testMixedConns(t, []netip.Prefix{netip.PrefixFrom(testClient4, 32), netip.PrefixFrom(testClient6, 64)})
-	for _, tt := range []struct {
-		target string
-		system bool
-	}{
-		{"192.0.2.1:80", false},
-		{"[2001:db8::1]:443", true},
-	} {
-		client := env.dialTCP(t, tt.target)
-		testDeliver(t, client, client, "hello")
-		select {
-		case conn := <-conns:
-			if _, ok := conn.(*systemConn); ok != tt.system {
-				t.Errorf("handler's conn of %s is %T, want the system's: %v", tt.target, conn, tt.system)
-			}
-		case <-time.After(testWait):
-			t.Fatalf("no conn of %s reached the handler", tt.target)
+			client.Close()
 		}
-		client.Close()
-	}
+	})
 }
 
-func TestMixedNeedsAnAddressWithAPeer(t *testing.T) {
-	for _, addresses := range [][]netip.Prefix{nil, {netip.PrefixFrom(testClient4, 32), netip.PrefixFrom(testClient6, 128)}} {
+func TestSystemTCPNeedsAnAddressWithAPeer(t *testing.T) {
+	testSystemStacks(t, func(t *testing.T, st Stack) {
+		for _, addresses := range [][]netip.Prefix{nil, {netip.PrefixFrom(testClient4, 32), netip.PrefixFrom(testClient6, 128)}} {
+			dev := &fakeDevice{closed: make(chan struct{}), events: make(chan tun.Event)}
+			err := Serve(context.Background(), dev, testEcho, Options{Stack: st, Addresses: addresses})
+			if err == nil || !strings.Contains(err.Error(), "needs an address whose subnet holds another address") {
+				t.Errorf("Serve with addresses %v = %v, want it to fail for want of a peer", addresses, err)
+			}
+			if !dev.closedByServe() {
+				t.Errorf("Serve with addresses %v did not close the device", addresses)
+			}
+		}
+	})
+}
+
+func TestSystemTCPLeavesAFamilyItCannotListenOnToGVisor(t *testing.T) {
+	testSystemStacks(t, func(t *testing.T, st Stack) {
+		// As on a host without IPv6: the system's TCP cannot listen on the IPv6 address, so gVisor serves IPv6 TCP and the system IPv4 TCP.
+		prevTestListen := testSystemListen
+		t.Cleanup(func() { testSystemListen = prevTestListen })
+		testSystemListen = func(client *netstack.Net) func(netip.AddrPort) (net.Listener, error) {
+			listen := prevTestListen(client)
+			return func(addr netip.AddrPort) (net.Listener, error) {
+				if addr.Addr().Is6() {
+					return nil, errors.New("address family not supported by protocol")
+				}
+				return listen(addr)
+			}
+		}
+		env, conns := testSystemConns(t, st, testAddresses)
+		for _, tt := range []struct {
+			target string
+			system bool
+		}{
+			{"192.0.2.1:80", true},
+			{"[2001:db8::1]:443", false},
+		} {
+			client := env.dialTCP(t, tt.target)
+			testDeliver(t, client, client, "hello")
+			select {
+			case conn := <-conns:
+				if _, ok := conn.(*systemConn); ok != tt.system {
+					t.Errorf("handler's conn of %s is %T, want the system's: %v", tt.target, conn, tt.system)
+				}
+			case <-time.After(testWait):
+				t.Fatalf("no conn of %s reached the handler", tt.target)
+			}
+			client.Close()
+		}
+	})
+}
+
+func TestSystemTCPListenFailureFailsServe(t *testing.T) {
+	testSystemStacks(t, func(t *testing.T, st Stack) {
+		prev := listenSystemTCP
+		t.Cleanup(func() { listenSystemTCP = prev })
+		listenSystemTCP = func(netip.AddrPort) (net.Listener, error) { return nil, errors.New("no listening here") }
 		dev := &fakeDevice{closed: make(chan struct{}), events: make(chan tun.Event)}
-		err := Serve(context.Background(), dev, testEcho, Options{Stack: StackMixed, Addresses: addresses})
-		if err == nil || !strings.Contains(err.Error(), "needs an address whose subnet holds another address") {
-			t.Errorf("Serve with addresses %v = %v, want it to fail for want of a peer", addresses, err)
+		err := Serve(context.Background(), dev, testEcho, Options{Stack: st, Addresses: testAddresses})
+		if err == nil || !strings.Contains(err.Error(), "no listening here") {
+			t.Fatalf("Serve = %v, want the listen error", err)
 		}
-		if !dev.closedByServe() {
-			t.Errorf("Serve with addresses %v did not close the device", addresses)
-		}
-	}
+	})
 }
 
-func TestMixedLeavesAFamilyItCannotListenOnToGVisor(t *testing.T) {
-	// As on a host without IPv6: the system's TCP cannot listen on the IPv6 address, so gVisor serves IPv6 TCP and the system IPv4 TCP.
-	prevTestListen := testSystemListen
-	t.Cleanup(func() { testSystemListen = prevTestListen })
-	testSystemListen = func(client *netstack.Net) func(netip.AddrPort) (net.Listener, error) {
-		listen := prevTestListen(client)
-		return func(addr netip.AddrPort) (net.Listener, error) {
-			if addr.Addr().Is6() {
-				return nil, errors.New("address family not supported by protocol")
-			}
-			return listen(addr)
+func TestSystemTCPThatNeverAnswersResetsTheClient(t *testing.T) {
+	testSystemStacks(t, func(t *testing.T, st Stack) {
+		prevTimeout, prevListen := systemAcceptTimeout, testSystemListen
+		t.Cleanup(func() { systemAcceptTimeout, testSystemListen = prevTimeout, prevListen })
+		systemAcceptTimeout = 300 * time.Millisecond
+		// A listener the client stack does not hold never sees the SYNs to the device's address, which the client stack resets.
+		testSystemListen = func(*netstack.Net) func(netip.AddrPort) (net.Listener, error) {
+			return func(netip.AddrPort) (net.Listener, error) { return net.Listen("tcp", "127.0.0.1:0") }
 		}
-	}
-	env, conns := testMixedConns(t, testAddresses)
-	for _, tt := range []struct {
-		target string
-		system bool
-	}{
-		{"192.0.2.1:80", true},
-		{"[2001:db8::1]:443", false},
-	} {
-		client := env.dialTCP(t, tt.target)
-		testDeliver(t, client, client, "hello")
+		errs := make(chan error, 1)
+		env := testServeWith(t, Options{Stack: st, Addresses: testAddresses}, netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
+			_, err := netflow.Accept(f)
+			errs <- err
+		}))
+		env.dialTCPRefused(t, "192.0.2.1:80")
 		select {
-		case conn := <-conns:
-			if _, ok := conn.(*systemConn); ok != tt.system {
-				t.Errorf("handler's conn of %s is %T, want the system's: %v", tt.target, conn, tt.system)
+		case err := <-errs:
+			if err == nil || !strings.Contains(err.Error(), "did not complete the handshake") {
+				t.Fatalf("Accept = %v, want it to fail as the system never answered", err)
 			}
 		case <-time.After(testWait):
-			t.Fatalf("no conn of %s reached the handler", tt.target)
+			t.Fatal("the handler never returned from Accept")
 		}
-		client.Close()
-	}
-}
-
-func TestMixedListenFailureFailsServe(t *testing.T) {
-	prev := listenSystemTCP
-	t.Cleanup(func() { listenSystemTCP = prev })
-	listenSystemTCP = func(netip.AddrPort) (net.Listener, error) { return nil, errors.New("no listening here") }
-	dev := &fakeDevice{closed: make(chan struct{}), events: make(chan tun.Event)}
-	err := Serve(context.Background(), dev, testEcho, Options{Stack: StackMixed, Addresses: testAddresses})
-	if err == nil || !strings.Contains(err.Error(), "no listening here") {
-		t.Fatalf("Serve = %v, want the listen error", err)
-	}
-}
-
-func TestMixedSystemThatNeverAnswersResetsTheClient(t *testing.T) {
-	prevTimeout, prevListen := systemAcceptTimeout, testSystemListen
-	t.Cleanup(func() { systemAcceptTimeout, testSystemListen = prevTimeout, prevListen })
-	systemAcceptTimeout = 300 * time.Millisecond
-	// A listener the client stack does not hold never sees the SYNs to the device's address, which the client stack resets.
-	testSystemListen = func(*netstack.Net) func(netip.AddrPort) (net.Listener, error) {
-		return func(netip.AddrPort) (net.Listener, error) { return net.Listen("tcp", "127.0.0.1:0") }
-	}
-	errs := make(chan error, 1)
-	env := testServeWith(t, Options{Stack: StackMixed, Addresses: testAddresses}, netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
-		_, err := netflow.Accept(f)
-		errs <- err
-	}))
-	env.dialTCPRefused(t, "192.0.2.1:80")
-	select {
-	case err := <-errs:
-		if err == nil || !strings.Contains(err.Error(), "did not complete the handshake") {
-			t.Fatalf("Accept = %v, want it to fail as the system never answered", err)
-		}
-	case <-time.After(testWait):
-		t.Fatal("the handler never returned from Accept")
-	}
+	})
 }
 
 // TestSystemConnTellsTheConnItRelays checks that the conn of a flow leads to the socket of the system, which a relay can splice, and still says the addresses of the flow.
