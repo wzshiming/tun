@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"sync"
 	"sync/atomic"
 
 	"gvisor.dev/gvisor/pkg/tcpip"
@@ -31,12 +32,19 @@ func (g *gateway) handleUDP(id stack.TransportEndpointID, pkt *stack.PacketBuffe
 	if !lengthValid || !csumValid {
 		return true
 	}
-	datagram := append(bytes.Clone(pkt.TransportHeader().Slice()), pkt.Data().AsRange().ToSlice()...)
-	g.receiveUDP(pkt.NetworkProtocolNumber, addrPort(id.RemoteAddress, id.RemotePort), addrPort(id.LocalAddress, id.LocalPort), datagram)
+	datagram := datagramBuffers.Get().(*bytes.Buffer)
+	defer datagramBuffers.Put(datagram)
+	datagram.Reset()
+	datagram.Write(pkt.TransportHeader().Slice())
+	pkt.Data().ReadTo(datagram, true)
+	g.receiveUDP(pkt.NetworkProtocolNumber, addrPort(id.RemoteAddress, id.RemotePort), addrPort(id.LocalAddress, id.LocalPort), datagram.Bytes())
 	return true
 }
 
-// receiveUDP queues a copy of the payload of datagram, a valid one from client to target, on the session of client, starting the session and its flow if none is live.
+// datagramBuffers are those handleUDP puts a datagram together in, whose parts the stack may hold apart.
+var datagramBuffers = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+
+// receiveUDP queues a copy of the payload of datagram, which it does not keep, a valid one from client to target, on the session of client, starting the session and its flow if none is live.
 func (g *gateway) receiveUDP(netProto tcpip.NetworkProtocolNumber, client, target netip.AddrPort, datagram header.UDP) {
 	d := capture.NewDatagram(datagram.Payload(), target)
 	receive(g, &g.udp, client, d, "udp", target, client, func(c *capture.Session, routes *routeCache) (net.Conn, []byte) {

@@ -1,6 +1,7 @@
 package stack
 
 import (
+	"bytes"
 	"os"
 
 	"golang.org/x/sys/unix"
@@ -67,4 +68,30 @@ func extraQueuesOf(dev wgtun.Device) []*os.File {
 		return q.Queues()
 	}
 	return nil
+}
+
+// maxParts is how many parts one writev takes, UIO_MAXIOV of linux/uio.h.
+const maxParts = 1024
+
+// writeParts writes the packet that parts make up to f in one write.
+func writeParts(f *os.File, parts [][]byte) error {
+	// The stack keeps what each small write of a handler sent apart, up to 64 KiB of them in a packet.
+	if len(parts) > maxParts {
+		parts = [][]byte{bytes.Join(parts, nil)}
+	}
+	rc, err := f.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var werr error
+	if err := rc.Write(func(fd uintptr) bool {
+		for {
+			if _, werr = unix.Writev(int(fd), parts); werr != unix.EINTR {
+				return werr != unix.EAGAIN
+			}
+		}
+	}); err != nil {
+		return err
+	}
+	return os.NewSyscallError("writev", werr)
 }

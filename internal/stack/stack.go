@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -133,7 +134,15 @@ func Serve(ctx context.Context, dev wgtun.Device, handler netflow.Handler, opts 
 	}
 	// A Linux TUN with offloads carries packets of up to 64 KiB both ways, which the stack reads and writes whole, on each of its queues.
 	queues := vnetQueuesOf(dev)
-	s, ep, err := g.newStack(dev, len(queues) > 0, opts)
+	// Both pumps, the flows of the system's TCP and those that send datagrams write to dev, one at a time.
+	var writeMu sync.Mutex
+	write := func(bufs [][]byte) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_, err := dev.Write(bufs, offset)
+		return err
+	}
+	s, ep, err := g.newStack(dev, queues, write, opts)
 	if err != nil {
 		dev.Close()
 		return err
@@ -142,14 +151,6 @@ func Serve(ctx context.Context, dev wgtun.Device, handler netflow.Handler, opts 
 	// An update of the MTU between newStack reading it and now went by.
 	followMTU()
 
-	// Both pumps and the flows of the system's TCP write to dev, one at a time.
-	var writeMu sync.Mutex
-	write := func(bufs [][]byte) error {
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		_, err := dev.Write(bufs, offset)
-		return err
-	}
 	if opts.Stack == StackSystem {
 		g.udpWriter = &udpWriter{ctx: runCtx, ep: ep, queues: queues, write: write, logf: opts.logf}
 		g.udpWriter.dev, _ = deviceAs[packetWriter](dev)
@@ -273,8 +274,8 @@ func (g *gateway) serve(f *capture.Flow) {
 	capture.Serve(g.ctx, g.handler, f, g.answerTimeout, g.logger)
 }
 
-// newStack makes the stack of dev; with gso, the stack's TCP sends segments of up to 64 KiB with a partial checksum, for the kernel to cut and complete.
-func (g *gateway) newStack(dev wgtun.Device, gso bool, opts Options) (_ *stack.Stack, _ *channel.Endpoint, err error) {
+// newStack makes the stack of dev, which write writes packets to, each behind offset bytes of headroom; with queues, those of dev when it carries virtio-net headers, the stack's TCP sends segments of up to 64 KiB with a partial checksum, for the kernel to cut and complete.
+func (g *gateway) newStack(dev wgtun.Device, queues []*os.File, write func([][]byte) error, opts Options) (_ *stack.Stack, _ *channel.Endpoint, err error) {
 	mtu := opts.MTU
 	if mtu == 0 {
 		if mtu, err = dev.MTU(); err != nil {
@@ -307,16 +308,17 @@ func (g *gateway) newStack(dev wgtun.Device, gso bool, opts Options) (_ *stack.S
 	}
 	ep := channel.New(opts.linkQueueLen(), uint32(mtu), "")
 	g.room = &linkRoom{ctx: g.ctx, size: opts.linkQueueLen()}
+	datagrams := &datagramWriter{ctx: g.ctx, queues: queues, write: write, logf: g.logf}
 	var link stack.LinkEndpoint
-	if gso {
+	if len(queues) > 0 {
 		// readVnet checks the transport checksums the kernel does not.
 		ep.LinkEPCapabilities |= stack.CapabilityRXChecksumOffload
 		ep.SupportedGSOKind = stack.HostGSOSupported
-		link = linkEndpoint{ep, g.room}
+		link = linkEndpoint{ep, g.room, datagrams}
 	} else {
 		// Without the kernel to cut them, the stack's TCP builds the segments of up to 64 KiB of data at once, each within the MTU, which writePackets writes in one batch, or directEndpoint one by one.
 		ep.SupportedGSOKind = stack.GVisorGSOSupported
-		link = linkEndpoint{ep, g.room}
+		link = linkEndpoint{ep, g.room, datagrams}
 		if w, ok := deviceAs[packetWriter](dev); ok {
 			link = directEndpoint{ep, g.ctx, w, g.logf, new(atomic.Bool)}
 		}
@@ -352,15 +354,27 @@ const maxReceiveBuffer = 8 << 20
 
 // linkEndpoint is a channel endpoint whose GSO packets take up to 64 KiB, as the kernel cuts them, where channel's own take 32,
 // and which waits for room in its queue for the packets that find it full, where channel's own drops them.
+// The packets of any other protocol than TCP it has datagrams write, unless nil.
 type linkEndpoint struct {
 	*channel.Endpoint
-	room *linkRoom
+	room      *linkRoom
+	datagrams *datagramWriter
 }
 
 func (linkEndpoint) GSOMaxSize() uint32 { return 1<<16 - 1 }
 
 // WritePackets queues pkts for the device, waiting for room while the queue is full, until the stack ends.
 func (e linkEndpoint) WritePackets(pkts stack.PacketBufferList) (int, tcpip.Error) {
+	// The packets of a call are of one flow.
+	if e.datagrams != nil && pkts.Len() > 0 && !isTCP(pkts.AsSlice()[0].NetworkHeader().Slice()) {
+		for _, pkt := range pkts.AsSlice() {
+			// A packet over the MTU would not fit, so it is dropped, as writePackets drops it.
+			if pkt.Size() <= int(e.MTU()) {
+				e.datagrams.send(pkt)
+			}
+		}
+		return pkts.Len(), nil
+	}
 	queued, err := e.Endpoint.WritePackets(pkts)
 	for err == nil && queued < pkts.Len() {
 		if !e.room.wait(e.Endpoint) {
