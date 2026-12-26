@@ -8,6 +8,7 @@ import (
 	"os"
 	"testing"
 
+	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip/checksum"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
@@ -131,7 +132,8 @@ func testStackReply(t *testing.T, read func() *stack.PacketBuffer, reply udpRepl
 // TestUDPWriterSendsWhatTheStackWould compares the packets of a udpWriter to those the stack makes of the same datagrams, by each way a device takes them.
 func TestUDPWriterSendsWhatTheStackWould(t *testing.T) {
 	g := &gateway{ctx: t.Context()}
-	s, ep, err := g.newStack(nil, false, Options{MTU: testMTU})
+	var stacked []byte
+	s, ep, err := g.newStack(nil, nil, func(bufs [][]byte) error { stacked = bytes.Clone(bufs[0][offset:]); return nil }, Options{MTU: testMTU})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +195,9 @@ func TestUDPWriterSendsWhatTheStackWould(t *testing.T) {
 		zero := []byte{byte(sealed >> 8), byte(sealed)}
 		for _, payload := range [][]byte{large[:most], nil, {1}, zero, large[:1001]} {
 			reply := udpReply{session: nil, routes: &routeCache{s: s}, netProto: netProtoOf(fam.client.Addr()), client: fam.client}
-			want := testStackReply(t, ep.Read, reply, payload, fam.src)
+			want := testStackReply(t, func() *stack.PacketBuffer {
+				return stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(stacked)})
+			}, reply, payload, fam.src)
 			if bytes.Equal(payload, zero) {
 				if got := header.UDP(want[fam.ipLen:]).Checksum(); got != 0xffff {
 					t.Fatalf("%s: the checksum of the zero payload is %#x, want all ones", fam.name, got)
@@ -226,7 +230,7 @@ func TestUDPWriterSendsWhatTheStackWould(t *testing.T) {
 
 func TestUDPWriterReportsFailuresInARowOnce(t *testing.T) {
 	g := &gateway{ctx: t.Context()}
-	s, ep, err := g.newStack(nil, false, Options{MTU: testMTU})
+	s, ep, err := g.newStack(nil, nil, nil, Options{MTU: testMTU})
 	if err != nil {
 		t.Fatal(err)
 	}

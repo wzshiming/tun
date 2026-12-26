@@ -59,7 +59,7 @@ func routeDead(r *stack.Route) (dead bool) {
 
 func TestRouteCacheReusesRouteAndReleasesItsTemporaryAddress(t *testing.T) {
 	g := &gateway{}
-	s, _, err := g.newStack(nil, false, Options{MTU: testMTU})
+	s, _, err := g.newStack(nil, nil, nil, Options{MTU: testMTU})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os"
 	"sync"
+	"sync/atomic"
 
 	wgtun "golang.zx2c4.com/wireguard/tun"
 	"gvisor.dev/gvisor/pkg/tcpip"
@@ -24,9 +25,11 @@ const offset = 16
 // With queues, those of dev when it carries virtio-net headers, it reads the packets of each whole instead, as readVnet does;
 // a dev that reads one packet at a time is read ahead of the stack, as readAhead does.
 // A packet that udp takes, told whether its checksums are checked, does not reach the stack, nor does it wait for another goroutine.
-// The stack works on the packets of different flows in up to shards goroutines, as injector has it, which are done once it returns.
+// The stack works on the packets of different flows in up to shards goroutines, as injector has it, which are done once it returns: on those of TCP alone without queues.
 func readPackets(dev wgtun.Device, queues []*os.File, s *stack.Stack, ep *channel.Endpoint, shards int, udp func(packet []byte, checked bool) bool, sys *systemTCP, local func(netip.Addr) bool, write func([][]byte) error, logf func(format string, args ...any)) error {
-	in := newInjector(s, ep, shards)
+	// Handing a datagram over costs more than the stack does with it. It pays for the queues alone, each read of which is a system call for one packet, that the stack's work would hold up:
+	// a flow runs 16 % faster so, but 13 % slower on macOS and 5 % on Windows.
+	in := newInjector(s, ep, shards, len(queues) == 0)
 	defer in.close()
 	inject := func(checked bool) func([]byte) {
 		return func(packet []byte) {
@@ -375,42 +378,28 @@ type queueWriters struct {
 }
 
 type queueWriter struct {
-	f    *os.File
-	free chan []byte
-	full chan []byte
-	// made is how many buffers take made, up to what free holds.
-	made    int
-	failing bool
+	f       *os.File
+	packets chan vnetPacket
+	hdr     [vnetHdrLen]byte
+	failing atomic.Bool
 }
 
-// take returns a buffer free to fill, making one while there are fewer than free holds, or waiting for one.
-func (w *queueWriter) take() []byte {
-	select {
-	case b := <-w.free:
-		return b
-	default:
-	}
-	if w.made < cap(w.free) {
-		w.made++
-		return make([]byte, offset+65535)
-	}
-	return <-w.free
+// vnetPacket is a packet with its virtio-net header, which holds a reference to the packet.
+type vnetPacket struct {
+	h   vnetHdr
+	pkt *stack.PacketBuffer
 }
 
 func newQueueWriters(ctx context.Context, queues []*os.File, logf func(format string, args ...any)) *queueWriters {
 	qw := &queueWriters{ctx: ctx, logf: logf}
-	depth := queueWritersDepth
-	if len(queues) == 1 {
-		depth = 1
-	}
 	for _, f := range queues {
-		w := &queueWriter{f: f, free: make(chan []byte, depth), full: make(chan []byte, depth)}
+		w := &queueWriter{f: f}
 		qw.queues = append(qw.queues, w)
 		if len(queues) > 1 {
+			w.packets = make(chan vnetPacket, queueWritersDepth)
 			qw.done.Go(func() {
-				for b := range w.full {
-					qw.send(w, b)
-					w.free <- b[:cap(b)]
+				for p := range w.packets {
+					qw.send(w, p)
 				}
 			})
 		}
@@ -420,44 +409,35 @@ func newQueueWriters(ctx context.Context, queues []*os.File, logf func(format st
 
 // write writes pkt with its header h to the queue its flow hashes to, by its first bytes, which hold its IP header and its ports.
 func (qw *queueWriters) write(h vnetHdr, pkt *stack.PacketBuffer) {
-	w := qw.queues[0]
-	if len(qw.queues) > 1 {
-		var head [header.IPv6MinimumSize + 4]byte
-		n := 0
-		for _, view := range pkt.AsSlices() {
-			if n += copy(head[n:], view); n == len(head) {
-				break
-			}
-		}
-		w = qw.queues[flowHash(head[:n])%uint32(len(qw.queues))]
-	}
-	buf := w.take()
-	h.encode(buf[offset-vnetHdrLen:])
-	n := offset
-	for _, view := range pkt.AsSlices() {
-		n += copy(buf[n:], view)
-	}
+	pkt.IncRef()
+	p := vnetPacket{h, pkt}
 	if len(qw.queues) == 1 {
-		qw.send(w, buf[:n])
-		w.free <- buf
+		qw.send(qw.queues[0], p)
 		return
 	}
-	w.full <- buf[:n]
+	var head [header.IPv6MinimumSize + 4]byte
+	n := 0
+	for _, view := range pkt.AsSlices() {
+		if n += copy(head[n:], view); n == len(head) {
+			break
+		}
+	}
+	qw.queues[flowHash(head[:n])%uint32(len(qw.queues))].packets <- p
 }
 
-func (qw *queueWriters) send(w *queueWriter, b []byte) {
-	_, err := w.f.Write(b[offset-vnetHdrLen:])
-	if err != nil && !w.failing && qw.ctx.Err() == nil {
-		qw.logf("failed to write a packet to the device, which is lost: %v", err)
-	}
-	w.failing = err != nil
+// send writes p to the queue of w from where the stack has it, and lets go of it.
+func (qw *queueWriters) send(w *queueWriter, p vnetPacket) {
+	defer p.pkt.DecRef()
+	p.h.encode(w.hdr[:])
+	err := writeParts(w.f, append([][]byte{w.hdr[:]}, p.pkt.AsSlices()...))
+	logWriteFailure(qw.ctx, &w.failing, qw.logf, err)
 }
 
 // close returns once the writers wrote what they hold.
 func (qw *queueWriters) close() {
 	if len(qw.queues) > 1 {
 		for _, w := range qw.queues {
-			close(w.full)
+			close(w.packets)
 		}
 	}
 	qw.done.Wait()

@@ -8,9 +8,10 @@ import "syscall"
 // A receive buffer set on the socket turns auto-tuning off for it; 1 MiB carries what the device does, where 4 MiB only queued more.
 const systemReceiveBuffer = 1 << 20
 
-// systemSendBuffer is their send buffer. A write past it returns only as the client acknowledges what it wrote, and whoever relays to the client reads nothing meanwhile.
-// 1 MiB sped a single download relayed 256 KiB at a time up by 10 to 75 % over the system's own buffer; 256 KiB and 4 MiB did less.
-const systemSendBuffer = 1 << 20
+// systemSendBuffer is their send buffer. A write past it returns only as the client acknowledges what it wrote, and whoever relays to the client reads nothing meanwhile;
+// what a larger one holds has left the processor's cache by the time it is sent. A single download relayed 64 KiB at a time ran 25 % faster with 256 KiB than one relayed 256 KiB at a time with 1 MiB,
+// and eight at once 7 % faster; 128 and 512 KiB did less, and so did relaying more at a time.
+const systemSendBuffer = 256 << 10
 
 // systemListenControl sets systemReceiveBuffer and systemSendBuffer on the listener of the system TCP.
 func systemListenControl(_, _ string, c syscall.RawConn) error {

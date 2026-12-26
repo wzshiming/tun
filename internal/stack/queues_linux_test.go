@@ -141,3 +141,25 @@ func TestReadQueuesReadsEveryQueueUntilOneFails(t *testing.T) {
 		}
 	}
 }
+
+// A packet of any number of parts goes out whole, in one write: the stack merges the small writes of a handler without copying them together.
+func TestWritePartsTakesAnyNumberOfParts(t *testing.T) {
+	ours, theirs := testQueuePairs(t, 1)
+	for _, n := range []int{1, maxParts, maxParts + 1, 3 * maxParts} {
+		var parts [][]byte
+		for i := range n {
+			parts = append(parts, []byte{byte(i), byte(i >> 8)})
+		}
+		if err := writeParts(ours[0], parts); err != nil {
+			t.Fatalf("%d parts: %v", n, err)
+		}
+		buf := make([]byte, 65535)
+		got, err := theirs[0].Read(buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(buf[:got], bytes.Join(parts, nil)) {
+			t.Errorf("%d parts came out as %d bytes, or not in order", n, got)
+		}
+	}
+}
